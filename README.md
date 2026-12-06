@@ -6,7 +6,7 @@ and the review prompt skeleton live here, so a fix lands everywhere at once.
 
 | Workflow | What it does | Trigger in callers |
 |---|---|---|
-| `pr-agent.yml` | [pr-agent](https://github.com/The-PR-Agent/pr-agent) describe / review / improve. Provider `opencode-go` (DeepSeek V4.1 Flash via OpenCode Go), `deepseek-api` (DeepSeek's own API) or `anthropic` (Claude Haiku 5.5 on API credit). | `pull_request` |
+| `pr-agent.yml` | [pr-agent](https://github.com/The-PR-Agent/pr-agent) describe / review. Provider `opencode-go` (DeepSeek V4.1 Flash via OpenCode Go), `deepseek-api` (DeepSeek's own API) or `anthropic` (Claude Haiku 5.5 on API credit). | `pull_request` |
 | `claude-review.yml` | Claude Code review on the owner's Claude subscription, no shell, inline comments + one tracking comment. | `pull_request` |
 | `deepseek-review.yml` | The same review on a DeepSeek model, for when the Claude quota is used up. | `workflow_dispatch` only |
 | `bump-pr-agent.yml` | Weekly: proposes a PR when a new pr-agent image is released (provenance-verified). | this repo only |
@@ -17,8 +17,8 @@ and the review prompt skeleton live here, so a fix lands everywhere at once.
 - **Any other PR** (feature branches, aggregation PRs, ...): claude-review.
 - **Promotion PRs** (`dev`/`stage`/`staging` into `stage`/`staging`/`prod`/`main`): no AI review.
 - Repos that also run the Claude-credit pr-agent (`provider: anthropic`, all bases) mark
-  `dev` as `secondary_on_bases`: there it skips `/describe` and posts review/improve as
-  new comments, because two pr-agents on one PR share one comment identity and would
+  `dev` as `secondary_on_bases`: there it skips `/describe` and posts its review as
+  a new comment, because two pr-agents on one PR share one comment identity and would
   overwrite each other's description and persistent comments. Their `opencode-go`
   pr-agent sets `persistent_comments: false`: in persistent mode it edits the newest
   comment carrying pr-agent's marker, which may be the Claude-credit run's.
