@@ -110,12 +110,12 @@ on:
           github = GitHub-hosted ubuntu-latest (default). auto = the owner's local
           self-hosted runner (skills/local-runner/SKILL.md) when one carrying local_label is online,
           else `fallback`. local = always the local runner, no online check and no token needed
-          (the job waits up to 24 h for one). Private repositories only: a public repository
-          always gets the fallback.
+          (the job waits up to 24 h for one). A public repository always runs on GitHub-hosted
+          runners (free), whatever runner and fallback say.
         type: string
         default: github
       fallback:
-        description: "runner: auto and no local runner online. github = run on ubuntu-latest; skip = do not run."
+        description: "runner: auto and no local runner online (private repositories only). github = run on ubuntu-latest; skip = do not run."
         type: string
         default: github
       local_label:
@@ -177,11 +177,17 @@ jobs:
         # ends in the fallback, with a warning when the cause is not plain "nothing online".
         run: |
           set -uo pipefail
+          case "$FALLBACK" in
+            github|skip) ;;
+            *) echo "::error::fallback must be github or skip, got '$FALLBACK'; using github"; FALLBACK=github ;;
+          esac
           where=fallback
-          if [ "$RUNNER_MODE" != auto ] && [ "$RUNNER_MODE" != local ]; then
+          public=0
+          if [ "$PRIVATE" != true ]; then
+            public=1
+            echo "::notice::public repository: runs on GitHub-hosted runners (free); the local runner is for private repositories only"
+          elif [ "$RUNNER_MODE" != auto ] && [ "$RUNNER_MODE" != local ]; then
             echo "::error::runner must be github, auto or local, got '$RUNNER_MODE'; using the fallback"
-          elif [ "$PRIVATE" != true ]; then
-            echo "::warning::public repository: the local runner is for private repositories only"
           elif ! [[ "$LOCAL_LABEL" =~ ^[A-Za-z0-9._-]+$ ]]; then
             echo "::error::local_label '$LOCAL_LABEL' is not a plain label; using the fallback"
           elif [ "$RUNNER_MODE" = local ]; then
@@ -205,12 +211,16 @@ jobs:
               echo "no local runner with label $LOCAL_LABEL online"
             fi
           fi
-          if [ "$where" = local ]; then
+          if [ "$public" = 1 ]; then
+            where="github (public repository)"
+            run=true
+            runs_on="\"$HOSTED\""
+          elif [ "$where" = local ]; then
             run=true
             runs_on=$(printf '["self-hosted","Linux","%s"]' "$LOCAL_LABEL")
           elif [ "$FALLBACK" = skip ]; then
             run=false
-            runs_on='""'
+            runs_on="\"$HOSTED\""
             echo "::notice::local runner not available and fallback is skip: this review does not run"
           else
             run=true
@@ -404,11 +414,13 @@ jobs:
           # daemon, and a bind-mount source is a path on the daemon's host, where
           # $GITHUB_EVENT_PATH does not exist (docker would mount an empty directory).
           # `docker start -a` returns the container's exit status.
+          # `--rm` ensures the container removes itself when it exits even if the step is
+          # force-killed before the EXIT trap runs.
           event_dir=$(mktemp -d "${RUNNER_TEMP:-/tmp}/pr-agent-event.XXXXXX")
           mkdir -p "$event_dir/workflow"
           cp "$GITHUB_EVENT_PATH" "$event_dir/workflow/event.json"
           chmod -R a+rX "$event_dir"
-          cid=$(docker create \
+          cid=$(docker create --rm \
             -e GITHUB_ACTIONS=true \
             -e GITHUB_EVENT_NAME \
             -e GITHUB_EVENT_PATH=/github/workflow/event.json \

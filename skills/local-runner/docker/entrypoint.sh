@@ -28,4 +28,6 @@ if [ ! -f .runner ]; then
 fi
 unset RUNNER_TOKEN
 
-exec runuser -u runner -- ./run.sh
+# run.sh must be PID 1; RUNNER_MANUALLY_TRAP_SIG makes it forward SIGTERM to Runner.Listener.
+export RUNNER_MANUALLY_TRAP_SIG=1
+exec setpriv --reuid=runner --regid=runner --init-groups env HOME=/home/runner USER=runner LOGNAME=runner ./run.sh

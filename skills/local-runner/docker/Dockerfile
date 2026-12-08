@@ -5,8 +5,8 @@
 # name /home/runner/actions-runner (runner credentials), /home/runner/work/_temp (checkout's
 # credential file) and the dotfiles in /home/runner. Keep the runner in those paths.
 #
-# Everything third-party is pinned (base image by digest, runner tarball by SHA-256), like the
-# rest of this repository. To update the runner: take the version and the linux-x64 SHA from
+# The base image (by digest) and runner tarball (by SHA-256) are pinned; apt packages are
+# not version-pinned. To update the runner: take the version and the linux-x64 SHA from
 # the release notes of https://github.com/actions/runner/releases and change the two ARGs.
 # The runner also updates itself in place when GitHub requires a newer version.
 FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
@@ -18,7 +18,7 @@ ARG DEBIAN_FRONTEND=noninteractive
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
 # Tools the review jobs call: git (checkout), gh (claude-review writes the PR diff with it),
-# jq + docker CLI (pr-agent resolves settings with jq and starts its image with `docker run`),
+# jq + docker CLI (pr-agent resolves settings with jq and runs its image via the docker CLI (create / cp / start)),
 # openssl (stop-commands token), unzip (setup-bun), sudo (actions that expect hosted-runner sudo).
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \

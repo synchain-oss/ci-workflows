@@ -102,7 +102,7 @@ Notes for callers:
   Update required status checks when switching a repo over.
 - Repos whose Actions policy is "selected actions" must allow
   `Synchain-oss/ci-workflows/.github/workflows/*@*` and `anthropics/claude-code-action@*`.
-  pr-agent runs through `docker run`, so no image needs allowing.
+  pr-agent runs via the docker CLI (create / cp / start), so no image needs allowing.
 - A repo `.pr_agent.toml` is still read by pr-agent and can override these settings.
   Keep `[config]` model / fallback / token keys out of it.
 - `extra_prompt` is the last part of the claude-review / deepseek-review prompt, so a
@@ -126,9 +126,10 @@ runner with the label `synchain-local` is online for the repository:
 | `pr-agent.yml` | local runner | `fallback: github` → ubuntu-latest; `fallback: skip` → no review |
 | `claude-review.yml` | local runner | `fallback: github` → ubuntu-slim; `fallback: skip` → no review |
 
-- The default stays `runner: github`, so public repositories and callers that do not opt in
-  are unchanged (no route job). A public repository never gets the local runner, even with
-  `runner: auto`.
+- The default stays `runner: github`, so callers that do not opt in skip the `route` job
+  (PRs show a skipped `<caller> / route` check; the main job's check name is unchanged).
+  A public repository always runs on GitHub-hosted runners (free), regardless of `runner`
+  and `fallback`.
 - `runner: local` skips the online check (no token needed): the review always goes to the
   local runner and waits for one, up to GitHub's 24-hour queue limit.
 - Listing a repository's runners needs the Administration permission, which `GITHUB_TOKEN`
