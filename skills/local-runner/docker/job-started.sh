@@ -10,7 +10,11 @@
 # steps whose condition allows it, such as `if: always()` steps and actions' `pre:` steps
 # (pre-if defaults to always()). So a rejected job's worker process (Runner.Worker, the hook's
 # parent) is killed as well; the listener then reports the job as failed and waits for the
-# next one.
+# next one. Verified live (2026-12-08): the job fails within seconds, no later step runs, and
+# the runner is idle again. GitHub then shows no log and no annotation for the job, because
+# the worker dies before it uploads anything; the reason goes to
+# /var/log/synchain-runner/refused.log instead, which local-runner.mjs status / ensure read
+# back as a warning.
 #
 # Nothing the job's workflow can set is trusted. The expected repository comes from
 # /etc/synchain-runner/repo, which entrypoint.sh writes as root at container start; the facts
@@ -21,9 +25,11 @@ set -u
 
 reject() {
   echo "::error::synchain local runner refused this job: $1"
+  # GitHub never shows this job's log (see above), so the reason also goes to a file that
+  # local-runner.mjs status / ensure read back. The prefix is what they look for.
+  printf '%s synchain local runner refused a job: %s (run %s)\n' "$(/usr/bin/date -u +%FT%TZ)" "$1" \
+    "$(name "${GITHUB_RUN_ID:-?}")" >> /var/log/synchain-runner/refused.log 2>/dev/null || true
   if [ "$(/usr/bin/cat "/proc/$PPID/comm" 2>/dev/null)" = Runner.Worker ]; then
-    # A moment for the worker to send the error above to GitHub; no step runs meanwhile.
-    /usr/bin/sleep 2
     builtin kill -KILL "$PPID"
   fi
   exit 1

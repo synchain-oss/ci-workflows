@@ -348,6 +348,24 @@ function tokenWarnings(privateRepos) {
 // A container on an older image lacks the later changes to docker/ (security fixes included)
 // until it is recreated; containers of repos no longer in the config still serve their repos.
 const staleWarning = (n) => `${n} container(s) run an older image, without the current docker/ files; run "rebuild" to recreate them`;
+// Jobs the job-started hook refused. GitHub shows such a job only as failed, without a log or
+// annotation (the worker is killed before it uploads anything), so the hook also appends the
+// reason to a file in the container (docker/entrypoint.sh creates it), read back here.
+const REFUSED = 'synchain local runner refused a job:';
+const REFUSED_LOG = '/var/log/synchain-runner/refused.log';
+function refusalWarnings(list) {
+  const out = [];
+  const since = Date.now() - 7 * DAY;
+  for (const c of list) {
+    const r = run('docker', ['exec', c.name, 'cat', REFUSED_LOG]);
+    if (r.code !== 0) continue;
+    const lines = r.out.split('\n').filter((l) => l.includes(REFUSED) && Date.parse(l.split(' ')[0]) >= since);
+    if (lines.length) {
+      out.push(`${c.name} refused ${lines.length} job(s) in the last 7 days (GitHub shows them only as failed jobs without a log; all of them: docker exec ${c.name} cat ${REFUSED_LOG}); latest: ${lines.at(-1).trim()}`);
+    }
+  }
+  return out;
+}
 const orphanWarning = (list) => `not in the config: ${list.map((c) => c.name).join(', ')}; these containers can still take` +
   ' their repos\' jobs: run "prune" to remove them and their registrations';
 
@@ -442,6 +460,7 @@ async function up({ wait = false } = {}) {
   const known = new Set(cfg.repos.map((r) => r.repo));
   const orphans = all.filter((c) => !known.has(c.repo));
   if (orphans.length) warnings.push(orphanWarning(orphans));
+  warnings.push(...refusalWarnings(containers().filter((c) => c.state === 'running')));
   const pubNote = turnedPublic.length ? ` ${turnedPublic.join(', ')} turned public: see the !!! lines above.` : '';
   if (!wait) {
     finish(problems, warnings, `all runner containers are up ("ensure" also waits until GitHub shows them online).${pubNote}`);
@@ -492,6 +511,7 @@ function status() {
   const warnings = [];
   if (stale) warnings.push(staleWarning(stale));
   if (orphans.length) warnings.push(orphanWarning(orphans));
+  warnings.push(...refusalWarnings(cs.filter((c) => c.state === 'running')));
   warnings.push(...tokenWarnings(priv));
   if (warnings.length) {
     console.log('\nwarnings:');

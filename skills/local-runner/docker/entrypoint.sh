@@ -29,6 +29,14 @@ rm -f /etc/synchain-runner/repo
 printf '%s\n' "$repo" > /etc/synchain-runner/repo
 chmod 0444 /etc/synchain-runner/repo
 
+# Where job-started.sh notes the jobs it refused: GitHub shows such a job only as failed, without
+# a log, and the hook (running as runner) cannot write to the container's root-owned log pipe.
+# Kept across restarts; local-runner.mjs status / ensure read it back.
+install -d -o root -g root -m 0755 /var/log/synchain-runner
+touch /var/log/synchain-runner/refused.log
+chown runner:runner /var/log/synchain-runner/refused.log
+chmod 0644 /var/log/synchain-runner/refused.log
+
 # The registration token never sits in the container's config (docker inspect): local-runner.mjs
 # writes it with `docker exec -u root` into this root-only file right after the container starts.
 tokfile=/run/synchain-reg-token

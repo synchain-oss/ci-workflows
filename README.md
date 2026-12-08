@@ -151,7 +151,10 @@ runner with the label `synchain-local` is online for the repository:
   hook). The hook fails the job and kills its worker process (`Runner.Worker`): a failed hook
   alone does not stop `if: always()` steps or actions' `pre:` steps. This is a backstop for a
   repository that turns public with its runner still registered; the skill's procedure
-  removes the runner first.
+  removes the runner first. GitHub shows a refused job only as failed, with no log, since the
+  worker dies before uploading anything; the hook also writes the reason to
+  `/var/log/synchain-runner/refused.log` in the container, and `local-runner.mjs status` /
+  `ensure` list recent refusals as warnings.
 - The local image copies the ubuntu-latest layout (`/home/runner/actions-runner`,
   `/home/runner/work`), which claude-review's Read deny rules rely on.
 

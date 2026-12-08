@@ -121,6 +121,8 @@ public 仓库和 fork PR 的 job（见「规矩」）。这些只是兜底，不
 - 每个 job 开始前，runner 先跑 job-started hook（`docker/job-started.sh`）：job 不是来自这个 runner 注册的那个私有仓库，
   或者是 fork 来的 PR，hook 就让 job 失败，并杀掉跑这个 job 的 worker 进程（`Runner.Worker`）。只让 hook 失败不够：
   runner 照样会跑 `if: always()` 的步骤和 action 的 `pre:` 步骤。这只是兜底，改 public 之前一定先撤下 runner。
+  被拒的 job 在 GitHub 上只显示失败，没有日志也没有说明（worker 来不及上传）；原因记在容器里的文件
+  （`docker exec <容器名> cat /var/log/synchain-runner/refused.log`），`status` / `ensure` 会把最近 7 天被拒的 job 列进 warnings，照原样转告用户。
 - 只给**有写权限的人都是你信任的人**的私有仓库注册 runner（最好只有你自己）。有不完全信任的协作者有写权限的仓库
   （例如同学共用的仓库）不要放进 `runners.json`，因为有写权限的人改 workflow 就能在这台电脑上跑命令。
   新加协作者之前也先想清楚这一点。
