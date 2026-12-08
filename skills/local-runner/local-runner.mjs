@@ -225,14 +225,21 @@ function status() {
 function down() {
   const names = containers().filter((c) => c.state === 'running').map((c) => c.name);
   if (!names.length) { console.log('no running runner containers'); return; }
-  const r = run('docker', ['stop', ...names]);
+  const r = run('docker', ['stop', '-t', '60', ...names]);
   console.log(r.code === 0 ? `stopped ${names.length} container(s)` : `docker stop failed: ${r.err}`);
 }
 
 function removeAll({ deregister }) {
   const cfg = loadConfig();
   const names = containers().map((c) => c.name);
-  if (names.length) run('docker', ['rm', '-f', ...names]);
+  if (names.length) {
+    // Stop first: a runner that gets SIGTERM closes its session on GitHub. After `rm -f` the
+    // session lingers for minutes and a re-registered runner of the same name sees
+    // "A session for this runner already exists" until it expires. A busy runner finishes
+    // or abandons its job within the 60 s.
+    run('docker', ['stop', '-t', '60', ...names]);
+    run('docker', ['rm', '-f', ...names]);
+  }
   console.log(`removed ${names.length} container(s)`);
   if (!deregister) return;
   for (const r of cfg.repos) {
