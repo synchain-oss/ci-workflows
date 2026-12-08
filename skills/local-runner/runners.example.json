@@ -1,0 +1,8 @@
+{
+  "label": "synchain-local",
+  "repos": [
+    { "repo": "your-account/busy-private-repo", "account": "your-account", "count": 4 },
+    { "repo": "your-account/quiet-private-repo", "account": "your-account", "count": 2 },
+    { "repo": "other-account/private-repo", "account": "other-account", "count": 2 }
+  ]
+}

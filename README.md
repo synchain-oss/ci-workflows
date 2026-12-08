@@ -111,6 +111,41 @@ Notes for callers:
   body, e.g. a sign-off as its last line); `review_labels: false` stops /review from
   adding "Review effort" / "Possible security concern" labels.
 
+## Local runner (private repos)
+
+The AI review jobs mostly wait on a model API, so on private repositories (where Actions
+minutes cost money) they can run on the owner's own machine: a self-hosted runner in Docker,
+managed by [`skills/local-runner`](skills/local-runner/SKILL.md) (a Claude Code skill plus
+`local-runner.mjs`; setup steps are in its SKILL.md). Self-hosted minutes are not billed.
+
+With `runner: auto` a short `route` job (ubuntu-slim, a few seconds) asks GitHub whether a
+runner with the label `synchain-local` is online for the repository:
+
+| | local runner online | no local runner online |
+|---|---|---|
+| `pr-agent.yml` | local runner | `fallback: github` → ubuntu-latest; `fallback: skip` → no review |
+| `claude-review.yml` | local runner | `fallback: github` → ubuntu-slim; `fallback: skip` → no review |
+
+- The default stays `runner: github`, so public repositories and callers that do not opt in
+  are unchanged (no route job). A public repository never gets the local runner, even with
+  `runner: auto`.
+- Listing a repository's runners needs the Administration permission, which `GITHUB_TOKEN`
+  cannot have. Pass a fine-grained token with **Administration: read-only** on the repository
+  as `runner_status_token`. Without it (or when it has expired) the route job warns and uses
+  the fallback.
+- The local image copies the ubuntu-latest layout (`/home/runner/actions-runner`,
+  `/home/runner/work`), which claude-review's Read deny rules rely on.
+
+Caller additions (the rest of the caller stays as above):
+
+```yaml
+    with:
+      runner: auto
+      fallback: skip          # DeepSeek: skip when the machine is off; omit for Haiku / Opus
+    secrets:
+      runner_status_token: ${{ secrets.RUNNER_STATUS_TOKEN }}
+```
+
 ## Versioning
 
 Callers use `@v1`, or, where repo rules forbid movable refs, `@<40-hex sha> # v1.N.M`.
