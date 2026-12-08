@@ -54,8 +54,15 @@ RUN curl -fsSL -o /tmp/runner.tgz \
  && mkdir -p /home/runner/work \
  && chown -R runner:runner /home/runner
 
+# Both scripts are root-owned (COPY's default) and not writable by the runner user.
 COPY --chmod=0755 entrypoint.sh /usr/local/bin/entrypoint.sh
+COPY --chmod=0755 job-started.sh /usr/local/bin/job-started.sh
 
-# The entrypoint starts as root only to give the runner user the docker socket's group,
-# then drops to `runner` for good.
+# Runs before every job. A job that is not from this runner's own private repository, or that
+# comes from a fork PR, fails and its worker process is killed, so even its `if: always()` and
+# `pre:` steps do not run (see job-started.sh).
+ENV ACTIONS_RUNNER_HOOK_JOB_STARTED=/usr/local/bin/job-started.sh
+
+# The entrypoint starts as root only to give the runner user the docker socket's group, record
+# the repository for the hook and take the registration token, then drops to `runner` for good.
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]

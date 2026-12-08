@@ -24,7 +24,8 @@ name: pr-agent (reusable)
 #   and the allow list has no syntax for images.
 # - runner: auto moves the job to the owner's local self-hosted runner when one is online
 #   (private repos only; skills/local-runner/SKILL.md). The route job decides; fallback says what
-#   happens when no local runner is online (ubuntu-latest, or skip).
+#   happens when no local runner is online (ubuntu-latest, or skip). When route cannot check
+#   (runner_status_token missing or failing) the job runs on ubuntu-latest with an error.
 
 on:
   workflow_call:
@@ -109,13 +110,17 @@ on:
         description: >-
           github = GitHub-hosted ubuntu-latest (default). auto = the owner's local
           self-hosted runner (skills/local-runner/SKILL.md) when one carrying local_label is online,
-          else `fallback`. local = always the local runner, no online check and no token needed
-          (the job waits up to 24 h for one). A public repository always runs on GitHub-hosted
-          runners (free), whatever runner and fallback say.
+          else `fallback` (ubuntu-latest when the status cannot be checked). local = always the
+          local runner, no online check and no token needed (the job waits up to 24 h for one).
+          A public repository always runs on GitHub-hosted runners (free), whatever runner and
+          fallback say.
         type: string
         default: github
       fallback:
-        description: "runner: auto and no local runner online (private repositories only). github = run on ubuntu-latest; skip = do not run."
+        description: >-
+          runner: auto, private repositories, when the check shows no local runner online.
+          github = run on ubuntu-latest; skip = do not run. When the check cannot run
+          (runner_status_token missing or failing) the review runs on ubuntu-latest either way.
         type: string
         default: github
       local_label:
@@ -129,16 +134,22 @@ on:
       runner_status_token:
         description: >-
           runner: auto only. Fine-grained token with Administration read-only on the caller
-          repository (GITHUB_TOKEN cannot list a repository's runners). Missing or failing
-          counts as "no local runner online" and adds a warning to the run.
+          repository (GITHUB_TOKEN cannot list a repository's runners). Missing or failing:
+          the review runs on ubuntu-latest, also with fallback: skip, and the run gets an
+          error annotation.
         required: false
 
 permissions: {}
 
 jobs:
-  # runner: auto only. Picks the local runner when GitHub shows one online, else the fallback.
+  # runner: auto only. Picks the local runner when GitHub shows one online, else the fallback
+  # (GitHub-hosted when the status cannot be checked).
   # Runs on ubuntu-slim for a few seconds (billed as one slim minute). Its `if` repeats the
   # pr-agent job's conditions so it never runs for a PR that pr-agent skips: keep them in step.
+  # The pr-agent job joins its cancel-in-progress group only after route finishes, so without
+  # this group an older push whose route finished last would cancel the newer push's review.
+  # A newer push's route cancels the older route; that run's pr-agent job is then skipped
+  # (route set no run=true), and runner: github callers skip route altogether.
   route:
     if: >-
       inputs.runner != 'github' &&
@@ -155,6 +166,9 @@ jobs:
         contains(fromJSON(inputs.promotion_heads), github.event.pull_request.head.ref) &&
         contains(fromJSON(inputs.promotion_bases), github.event.pull_request.base.ref)
       )
+    concurrency:
+      group: pr-agent-route-${{ inputs.provider }}-${{ github.repository }}-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
     runs-on: ubuntu-slim
     timeout-minutes: 5
     permissions: {}
@@ -173,8 +187,10 @@ jobs:
           PRIVATE: ${{ github.event.repository.private }}
           REPO: ${{ github.repository }}
           GH_TOKEN: ${{ secrets.runner_status_token }}
-        # The same script is in claude-review.yml: change both. It never fails; every error
-        # ends in the fallback, with a warning when the cause is not plain "nothing online".
+        # The same script is in claude-review.yml: change both. It never fails. When the status
+        # check cannot run (no token, API error) the review runs on GitHub-hosted runners, also
+        # with fallback: skip, and the run gets an error annotation; only "checked, nothing
+        # online" uses the fallback. A bad runner / local_label value uses the fallback too.
         run: |
           set -uo pipefail
           case "$FALLBACK" in
@@ -194,10 +210,12 @@ jobs:
             where=local
             echo "runner: local, without an online check (the job waits for a local runner)"
           elif [ -z "${GH_TOKEN:-}" ]; then
-            echo "::warning::runner_status_token is not set; cannot see the local runners"
+            where=unknown
+            why="runner_status_token is not set"
           elif ! labels=$(gh api --paginate "repos/$REPO/actions/runners?per_page=100" \
                   --jq '.runners[] | select(.status == "online") | [.labels[].name | ascii_downcase] | join(",")' 2>&1); then
-            echo "::warning::runner status check failed (token expired or missing Administration read?): ${labels//$'\n'/ }"
+            where=unknown
+            why="the runners API call failed: ${labels//$'\n'/ }"
           else
             want=$(printf '%s' "$LOCAL_LABEL" | tr '[:upper:]' '[:lower:]')
             online=0
@@ -218,6 +236,13 @@ jobs:
           elif [ "$where" = local ]; then
             run=true
             runs_on=$(printf '["self-hosted","Linux","%s"]' "$LOCAL_LABEL")
+          elif [ "$where" = unknown ]; then
+            # Not knowing is not "nothing online": even with fallback: skip the review runs, on
+            # a GitHub-hosted runner, and the error asks for a new token.
+            where="github (runner status unknown)"
+            run=true
+            runs_on="\"$HOSTED\""
+            echo "::error::could not check the local runner status, so this review runs on a GitHub-hosted runner. Set or renew the RUNNER_STATUS_TOKEN secret (fine-grained, Administration read-only on this repository; skills/local-runner/SKILL.md). Cause: $why"
           elif [ "$FALLBACK" = skip ]; then
             run=false
             runs_on="\"$HOSTED\""

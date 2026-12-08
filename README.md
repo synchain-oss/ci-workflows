@@ -121,10 +121,10 @@ managed by [`skills/local-runner`](skills/local-runner/SKILL.md) (a Claude Code 
 With `runner: auto` a short `route` job (ubuntu-slim, a few seconds) asks GitHub whether a
 runner with the label `synchain-local` is online for the repository:
 
-| | local runner online | no local runner online |
-|---|---|---|
-| `pr-agent.yml` | local runner | `fallback: github` → ubuntu-latest; `fallback: skip` → no review |
-| `claude-review.yml` | local runner | `fallback: github` → ubuntu-slim; `fallback: skip` → no review |
+| | local runner online | no local runner online | status unknown (token missing or expired, or the runners API call failed) |
+|---|---|---|---|
+| `pr-agent.yml` | local runner | `fallback: github` → ubuntu-latest; `fallback: skip` → no review | ubuntu-latest, error annotation |
+| `claude-review.yml` | local runner | `fallback: github` → ubuntu-slim; `fallback: skip` → no review | ubuntu-slim, error annotation |
 
 - The default stays `runner: github`, so callers that do not opt in skip the `route` job
   (PRs show a skipped `<caller> / route` check; the main job's check name is unchanged).
@@ -134,8 +134,24 @@ runner with the label `synchain-local` is online for the repository:
   local runner and waits for one, up to GitHub's 24-hour queue limit.
 - Listing a repository's runners needs the Administration permission, which `GITHUB_TOKEN`
   cannot have. Pass a fine-grained token with **Administration: read-only** on the repository
-  as `runner_status_token`. Without it (or when it has expired) the route job warns and uses
-  the fallback.
+  as `runner_status_token`. Without it, when it has expired, or when the runners API call
+  fails, route cannot check: the review runs on a GitHub-hosted runner, also with
+  `fallback: skip`, and the run gets an error annotation with the cause. `fallback: skip`
+  skips only when route checked and saw no local runner online.
+- Route decides once. A review it sends to the local runner waits for that runner: if the
+  machine sleeps or shuts down after route ran, the review waits (at most 24 hours) and runs
+  when the machine is back, unless a newer push cancels it. After a failure on the local
+  runner use "Re-run all jobs" (`gh run rerun <id>` without `--failed`), so route decides
+  again; "Re-run failed jobs" reuses route's old answer.
+- Each route job has its own concurrency group (`cancel-in-progress`), so a newer push's
+  route cancels an older one still running and the older run's review is skipped. Without
+  it the review of whichever route finished last would cancel the other.
+- The local runner refuses every job that is not from the private repository it is
+  registered to, and every pull request from a fork (`job-started.sh`, a runner job-started
+  hook). The hook fails the job and kills its worker process (`Runner.Worker`): a failed hook
+  alone does not stop `if: always()` steps or actions' `pre:` steps. This is a backstop for a
+  repository that turns public with its runner still registered; the skill's procedure
+  removes the runner first.
 - The local image copies the ubuntu-latest layout (`/home/runner/actions-runner`,
   `/home/runner/work`), which claude-review's Read deny rules rely on.
 
