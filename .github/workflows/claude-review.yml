@@ -32,7 +32,8 @@ on:
         description: >-
           github = GitHub-hosted ubuntu-slim (default). auto = the owner's local self-hosted
           runner (skills/local-runner/SKILL.md) when one carrying local_label is online, else `fallback`.
-          Private repositories only: a public repository always gets github.
+          local = always the local runner, no online check and no token needed (the job waits up
+          to 24 h for one). Private repositories only: a public repository always gets the fallback.
         type: string
         default: github
       fallback:
@@ -93,12 +94,15 @@ jobs:
         run: |
           set -uo pipefail
           where=fallback
-          if [ "$RUNNER_MODE" != auto ]; then
-            echo "::error::runner must be github or auto, got '$RUNNER_MODE'; using the fallback"
+          if [ "$RUNNER_MODE" != auto ] && [ "$RUNNER_MODE" != local ]; then
+            echo "::error::runner must be github, auto or local, got '$RUNNER_MODE'; using the fallback"
           elif [ "$PRIVATE" != true ]; then
             echo "::warning::public repository: the local runner is for private repositories only"
           elif ! [[ "$LOCAL_LABEL" =~ ^[A-Za-z0-9._-]+$ ]]; then
             echo "::error::local_label '$LOCAL_LABEL' is not a plain label; using the fallback"
+          elif [ "$RUNNER_MODE" = local ]; then
+            where=local
+            echo "runner: local, without an online check (the job waits for a local runner)"
           elif [ -z "${GH_TOKEN:-}" ]; then
             echo "::warning::runner_status_token is not set; cannot see the local runners"
           elif ! labels=$(gh api --paginate "repos/$REPO/actions/runners?per_page=100" \

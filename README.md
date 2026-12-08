@@ -129,6 +129,8 @@ runner with the label `synchain-local` is online for the repository:
 - The default stays `runner: github`, so public repositories and callers that do not opt in
   are unchanged (no route job). A public repository never gets the local runner, even with
   `runner: auto`.
+- `runner: local` skips the online check (no token needed): the review always goes to the
+  local runner and waits for one, up to GitHub's 24-hour queue limit.
 - Listing a repository's runners needs the Administration permission, which `GITHUB_TOKEN`
   cannot have. Pass a fine-grained token with **Administration: read-only** on the repository
   as `runner_status_token`. Without it (or when it has expired) the route job warns and uses
