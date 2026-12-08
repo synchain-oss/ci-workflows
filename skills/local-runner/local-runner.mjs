@@ -9,7 +9,7 @@
 //   node local-runner.mjs rebuild   rebuild the image and recreate every container
 //   node local-runner.mjs remove    remove the containers and delete their registrations
 //   node local-runner.mjs set-status-token <account>
-//                                   store the route job's token (stdin or clipboard) as the
+//                                   store the route job's token (clipboard, or --stdin) as the
 //                                   RUNNER_STATUS_TOKEN secret of that account's repos
 //
 // Config: %USERPROFILE%\.synchain-runner\runners.json (or $SYNCHAIN_RUNNER_CONFIG), see
@@ -253,20 +253,25 @@ function removeAll({ deregister }) {
 }
 
 // Stores the route job's token as RUNNER_STATUS_TOKEN in every configured repo of one account.
-// The token is read from stdin when piped, else from the Windows clipboard, checked against
+// The token is read from the Windows clipboard (or stdin with --stdin), checked against
 // each repo's runner list, and handed to gh on stdin; it is never printed or put in argv.
 async function setStatusToken(account) {
   const cfg = loadConfig();
   const repos = cfg.repos.filter((r) => r.account === account);
   if (!repos.length) die(`no repos for account ${account} in ${CONFIG}`, 2);
+  // Default: the clipboard (Windows). --stdin reads a piped token instead; it is opt-in because
+  // shells that run commands for an agent hand the script a stdin that is neither a TTY nor
+  // the token.
   let token = '';
-  if (!process.stdin.isTTY) {
+  if (process.argv.includes('--stdin')) {
     for await (const chunk of process.stdin) token += chunk;
   } else if (process.platform === 'win32') {
     token = run('powershell.exe', ['-NoProfile', '-Command', 'Get-Clipboard -Raw']).out;
+  } else {
+    die('pipe the token in with --stdin (clipboard reading is Windows-only)', 2);
   }
   token = token.trim();
-  if (!/^(github_pat_|ghp_)[A-Za-z0-9_]+$/.test(token)) die('no token found (pipe it in, or copy it to the clipboard first)', 2);
+  if (!/^(github_pat_|ghp_)[A-Za-z0-9_]+$/.test(token)) die('no token found: copy the new token to the clipboard first (or pipe it with --stdin)', 2);
   for (const r of repos) {
     const chk = run('gh', ['api', `repos/${r.repo}/actions/runners?per_page=1`, '--jq', '.total_count'],
       { env: { ...process.env, GH_TOKEN: token } });

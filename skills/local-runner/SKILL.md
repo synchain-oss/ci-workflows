@@ -48,7 +48,7 @@ node <skill>/local-runner.mjs ensure
    这个文件含私有仓库名，**不要提交到任何仓库**。
 2. **route 用的 token**：每个账号一个 fine-grained personal access token：Resource owner 选该账号，
    Repository access 只选配置里的私有仓库，Permissions 只给 Repository → **Administration: Read-only**。
-   复制 token 后运行 `node <skill>/local-runner.mjs set-status-token <account>`（从剪贴板读取，先用 token
+   复制 token 后运行 `node <skill>/local-runner.mjs set-status-token <account>`（路径用正斜杠；从剪贴板读取，管道输入加 `--stdin`，先用 token
    试读每个仓库的 runner 列表，再写进 secret，不打印 token）。token 过期后 route 会在运行页面给黄色 warning，
    review 全部退回 GitHub，换新 token 再跑一次这条命令即可。
 3. **启动**：`node <skill>/local-runner.mjs ensure`。
