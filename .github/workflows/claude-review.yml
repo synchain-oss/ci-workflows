@@ -202,7 +202,7 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           REPO: ${{ github.repository }}
           # job.workflow_* describe this reusable workflow (github.workflow_* describe the
-          # caller's file). Callers on a moving tag (@v1) can audit which commit ran.
+          # caller's file). Callers on a moving tag (@v2) can audit which commit ran.
           CENTRAL_REF: ${{ job.workflow_ref }}
           CENTRAL_SHA: ${{ job.workflow_sha }}
         run: |

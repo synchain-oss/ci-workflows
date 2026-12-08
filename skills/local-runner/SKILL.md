@@ -64,8 +64,9 @@ node <skill>/local-runner.mjs ensure
 ## 规矩
 
 - 只给**私有**仓库注册。配置里的仓库变成 public 后，`up` / `ensure` 会撤下它的容器和注册并提醒你：public 仓库的 fork PR 能在这台电脑上跑代码。
-- 只给**只有你自己有写权限**的私有仓库注册 runner。有其他协作者有写权限的仓库（例如同学共用的仓库）不要放进
-  `runners.json`，因为有写权限的人改 workflow 就能在这台电脑上跑命令。
+- 只给**有写权限的人都是你信任的人**的私有仓库注册 runner（最好只有你自己）。有不完全信任的协作者有写权限的仓库
+  （例如同学共用的仓库）不要放进 `runners.json`，因为有写权限的人改 workflow 就能在这台电脑上跑命令。
+  新加协作者之前也先想清楚这一点。
   查协作者：`gh api repos/<owner>/<repo>/collaborators --jq '.[].login'`。
 - 私有仓库的 Actions 设置里不要开「Run workflows from fork pull requests」。
 - 不打印、不提交任何 token；registration token 只经环境变量交给 docker。

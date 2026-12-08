@@ -3,7 +3,7 @@ name: bump pr-agent image
 # Weekly: if The-PR-Agent/pr-agent published a newer release, resolve the digest of
 # pragent/pr-agent:<version>-github_action, verify its build-provenance attestation, and
 # propose the one-line change to pr-agent.yml as a pull request.
-# Nothing changes for callers until a human merges the PR and moves the v1 tag.
+# Nothing changes for callers until a human merges the PR and moves the v2 tag.
 #
 # Creating the PR needs "Allow GitHub Actions to create and approve pull requests"
 # (org + repo Actions settings). Without it, the branch is still pushed and an issue
@@ -104,7 +104,7 @@ jobs:
           - Release notes: https://github.com/The-PR-Agent/pr-agent/releases/tag/${TAG}
           - Config changes: https://github.com/The-PR-Agent/pr-agent/compare/v${CURRENT_VERSION}...${TAG} (check \`pr_agent/settings/configuration.toml\`, \`github_action_runner.py\`, the litellm pin)
 
-          Before merging, check that every key set in \`pr-agent.yml\` still exists with the same meaning, especially \`fallback_models\`, \`ai_timeout\`, \`retry_same_model_on_timeout\`, \`max_output_tokens\`, the adaptive-thinking keys and the default model list. After merging, move the \`v1\` tag.
+          Before merging, check that every key set in \`pr-agent.yml\` still exists with the same meaning, especially \`fallback_models\`, \`ai_timeout\`, \`retry_same_model_on_timeout\`, \`max_output_tokens\`, the adaptive-thinking keys and the default model list. After merging, move the \`v2\` tag.
           EOF
           )
           if ! gh pr create --base main --head "$branch" --title "pr-agent: bump image to ${VERSION}" --body "$body"; then

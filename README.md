@@ -44,7 +44,7 @@ permissions: {}
 jobs:
   pr-agent:
     permissions: { contents: read, issues: write, pull-requests: write }
-    uses: Synchain-oss/ci-workflows/.github/workflows/pr-agent.yml@v1
+    uses: Synchain-oss/ci-workflows/.github/workflows/pr-agent.yml@v2
     with:
       provider: opencode-go
       ignore_globs: '["package-lock.json", "**/package-lock.json"]'
@@ -63,7 +63,7 @@ permissions: {}
 jobs:
   claude-pr-review:
     permissions: { contents: read, pull-requests: write, issues: write, actions: read }
-    uses: Synchain-oss/ci-workflows/.github/workflows/claude-review.yml@v1
+    uses: Synchain-oss/ci-workflows/.github/workflows/claude-review.yml@v2
     with:
       focus: |
         - 正确性与回归风险
@@ -84,7 +84,7 @@ permissions: {}
 jobs:
   deepseek-pr-review:
     permissions: { contents: read, pull-requests: write, issues: write }
-    uses: Synchain-oss/ci-workflows/.github/workflows/deepseek-review.yml@v1
+    uses: Synchain-oss/ci-workflows/.github/workflows/deepseek-review.yml@v2
     with:
       pr_number: ${{ inputs.pr_number }}
       provider: opencode-go
@@ -151,19 +151,24 @@ Caller additions (the rest of the caller stays as above):
 
 ## Versioning
 
-Callers use `@v1`, or, where repo rules forbid movable refs, `@<40-hex sha> # v1.N.M`.
-Every release gets an immutable `v1.N.M` tag (lets Dependabot propose SHA bumps), and
-`v1` moves to it after the change has been checked on a pilot PR:
+Callers use `@v2`, or, where repo rules forbid movable refs, `@<40-hex sha> # v2.N.M`.
+Every release gets an immutable `v2.N.M` tag (lets Dependabot propose SHA bumps), and
+`v2` moves to it after the change has been checked on a pilot PR:
 
 ```sh
-git tag -a v1.N.M -m v1.N.M <commit> && git push origin v1.N.M
-git tag -f -a v1 -m v1 <commit> && git push -f origin v1
+git tag -a v2.N.M -m v2.N.M <commit> && git push origin v2.N.M
+git tag -f -a v2 -m v2 <commit> && git push -f origin v2
 ```
+
+`v2` added the local runner (`runner`, `fallback`, `local_label`, `runner_status_token`) and
+the `route` job. Everything else is unchanged, so moving a caller from `@v1` to `@v2` needs no
+other edit; the caller gains one `route` check, which shows as skipped unless it opts in.
+`v1` stays at `v1.3.4` and receives no further changes.
 
 Tags `v*` can only be created, moved or deleted by organization admins (ruleset).
 
 The pr-agent and claude-review step summaries record `job.workflow_sha`, so a caller on
-`@v1` can tell which version ran. For a ref that is an annotated tag (`@v1`, `@v1.N.M`)
+`@v2` can tell which version ran. For a ref that is an annotated tag (`@v2`, `@v2.N.M`)
 GitHub reports the tag object's SHA, not the commit; `git rev-parse <sha>^{commit}` in a
 clone (or `gh api repos/Synchain-oss/ci-workflows/git/tags/<sha> --jq .object.sha`) gives
 the commit. A caller pinned to a commit SHA sees that commit.
