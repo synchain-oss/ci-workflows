@@ -16,6 +16,7 @@ description: 把 GitHub 私有仓库改成 public（或转到组织 synchain-oss
 ## 规矩
 
 - 改可见性、转移仓库、改写 git 历史，这三件事只在用户明确说「现在做」之后做。改写历史由用户决定，agent 不替用户拿主意。
+- 删 workflow 运行记录、删 Actions 缓存之前，先把清单列给用户，用户确认后再删。删掉的找不回来。
 - 不打印、不提交任何 token 或密钥。gitleaks 一律带 `--redact`，结果只报数目和位置。
 - 顺序不能乱：**先撤本机 runner，再把仓库改成 public**。public 仓库上一刻也不能挂着本机 runner。
 - gh 有多个账号时，`gh auth status` 看当前账号，`gh auth switch --user <account>` 切到有 admin 的那个。
@@ -26,13 +27,20 @@ description: 把 GitHub 私有仓库改成 public（或转到组织 synchain-oss
 node <skill>/check-public.mjs <o>/<r> [--account <account>] [--clone <本地克隆目录>] [--scan-history]
 ```
 
-- 脚本只读，不改任何东西，也不打印 token。每项一行 `PASS` / `INFO` / `WARN` / `FAIL`，最后是汇总；有 FAIL 时退出码是 1。
+- 脚本只读，不改任何东西，也不打印 token。每项一行 `PASS` / `INFO` / `WARN` / `FAIL`，最后是汇总。
+- 退出码 0 表示没有 FAIL，1 表示有 FAIL，2 表示用法错。
+- 关键项查不了也算 FAIL，消息写着「查不了」：gh 里没有可用的账号、读不到仓库、列不了仓库的 runner。
+  这种 FAIL 不能认可，换有 admin 的账号（`--account`）或修好环境再跑。
 - 在私有仓库上跑出来的 FAIL，就是下面「转之前」要做的事。
 - `--account` 默认是 owner 名。owner 是组织、gh 里没有同名账号时，脚本改用 gh 的当前账号，并在第一行说明。
 - 不给 `--clone` 时脚本读 GitHub 上默认分支的 workflow。PR 事件用的是 PR 合并结果里的 workflow 文件，大体就是
   base 分支的版本，所以 `dev`、`main` 这类收 PR 的长期分支要分别检查：切到那个分支的克隆，用 `--clone` 再跑一次。
-- `--scan-history` 把仓库 mirror clone 到临时目录，用 gitleaks 扫全部历史，查敏感文件名，结束后删掉临时目录。
-  要几分钟，需要 Docker。
+- `pull_request_target` 跑的是 base 分支上的文件，fork 的 PR 又可以选任何分支当 base。所以脚本经 API 把
+  `pull_request_target` 的规则在 GitHub 上的每个分支都查一遍，PASS 那行写着查了几个分支。
+- `--clone` 读的是工作区里的文件。`.github/workflows` 有没提交的改动、HEAD 不是 GitHub 上同名分支的提交、
+  origin 不是这个仓库时，脚本给 WARN。这时结果不代表 GitHub 上的文件，提交、推送以后再跑。
+- `--scan-history` 把仓库 mirror clone 到临时目录，再从 activity 找回 force push 前的旧提交和删掉的分支上的提交，
+  用 gitleaks 扫全部，查敏感文件名，结束后删掉临时目录。要几分钟，需要 Docker。
 
 ## 转之前（必须）
 
@@ -40,24 +48,39 @@ node <skill>/check-public.mjs <o>/<r> [--account <account>] [--clone <本地克�
 
 公开以后整个 git 历史都能看到：所有分支、tag、已经删掉的文件，还有 PR 的 `refs/pull/*`。只在最新提交里删文件没用。
 
+被 force push 覆盖的提交和删掉的分支上的提交也一样。GitHub 一直保留它们，按 SHA 就能打开。公开以后，任何人都能在
+仓库的 Activity 页面（或 `GET /repos/<o>/<r>/activity`）看到这些 SHA。mirror clone 拿不到它们，所以要单独取回来再扫。
+
 ```bash
 node <skill>/check-public.mjs <o>/<r> --scan-history
 ```
 
 它报告 gitleaks 的发现数、规则名和位置（文件、行号、提交），并列出历史里出现过的 `.env*`、`*.pem`、`*.key`、
-`id_rsa` 一类文件。要自己看详情，手动跑一遍（Git Bash 里 `-v` 的路径写成 `C:/...`，命令前加 `MSYS_NO_PATHCONV=1`）：
+`id_rsa` 一类文件。force push 前的旧提交和删掉的分支上的提交，它从 activity 找出来一起扫，取不回的单独列出。
+activity 不一定记到建仓之初。
+
+要自己看详情，手动跑一遍（Git Bash 里 `-v` 的路径写成 `C:/...`，命令前加 `MSYS_NO_PATHCONV=1`）：
 
 ```bash
 gh repo clone <o>/<r> <克隆目录> -- --mirror
-docker run --rm -v <克隆目录>:/repo zricethezav/gitleaks:latest detect --source /repo --no-banner --redact
+# force push 前的旧提交和删掉的分支上的提交
+gh api --paginate "repos/<o>/<r>/activity?per_page=100" --jq '.[] | select(.activity_type=="force_push" or .activity_type=="branch_deletion") | [.timestamp, .ref, .before] | @tsv'
+# 每个 before SHA 取进一个具名 ref。gitleaks 扫的是 git log --all，只进 FETCH_HEAD 的扫不到
+git -C <克隆目录> fetch origin <40位sha>:refs/scan/<40位sha>
+docker run --rm --network none -v <克隆目录>:/repo:ro zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f detect --source /repo --no-banner --redact
 git -C <克隆目录> log --all --name-only --format= | sort -u | grep -Ei '(^|/)(\.env[^/]*|[^/]*\.(pem|key|p12|pfx)|id_(rsa|ecdsa|ed25519))$'
 ```
+
+`--network none` 和 `:ro` 让 gitleaks 容器既联不了网，也改不了克隆。<克隆目录> 含私有仓库的全部历史，
+第 7 步看完提交作者以后删掉它。
 
 查到的东西这样处理：
 
 - 真密钥一律**先轮换**：到发放方作废旧值、换新值，再更新用到它的地方。轮换以后，旧值公开也没有危害。
+- 推上去过一次的密钥就算已经泄漏，后来被 force push 覆盖的也一样，必须轮换。
 - 改写历史（`git filter-repo` 之类）是第二步，由用户决定。改写要 force push 所有分支，每个克隆都得重来；
-  GitHub 上的旧提交仍能通过 `refs/pull/*` 和提交 SHA 打开，要找 GitHub Support 才能清掉。所以真正的修复是轮换。
+  GitHub 上的旧提交仍能通过 `refs/pull/*` 和提交 SHA 打开。不在任何 ref 上的旧提交只有 GitHub Support 能清掉，
+  要清就在改 public 之前清。所以真正的修复是轮换。
 - 测试用的假 key、本来就公开的 key 属于误报。列给用户确认，确认后不用处理。
 
 ### 2. 撤掉本机 runner
@@ -66,18 +89,26 @@ public 仓库绝不能挂本机 runner。runner 容器能用本机 Docker，有�
 中央 workflow 对 public 仓库一律派到 GitHub 的 runner，但只要注册还挂在仓库上，仓库里任何一个写了
 `runs-on: self-hosted` 的 workflow 都能用到它，所以必须删掉。
 
-1. 确认 Docker 在运行（`docker version`）。Docker 没开时 `prune` 看不到容器，只会说 `nothing to prune`。
-2. 从 `~/.synchain-runner/runners.json`（或 `$SYNCHAIN_RUNNER_CONFIG` 指的文件）的 `repos` 里删掉这个仓库那一项。
-3. 删掉它的容器和 GitHub 上的注册：
+1. 从 `~/.synchain-runner/runners.json`（或 `$SYNCHAIN_RUNNER_CONFIG` 指的文件）的 `repos` 里删掉这个仓库那一项。
+   它是最后一个仓库时留下 `"repos": []`，`prune` 照样能用。不要删 runners.json，否则 `status` / `ensure` 报 `no config`。
+2. 删掉它的容器和 GitHub 上的注册：
 
    ```bash
    node <local-runner>/local-runner.mjs prune
    ```
 
+   Docker 没开时，`prune` 自己启动 Docker Desktop，最多等 3 分钟，起不来就以退出码 1 结束。
    `prune` 找出配置里已经没有的仓库的容器，先 `docker stop -t 60`（让 runner 关掉 GitHub 上的会话），再删容器，
-   然后用 owner 名对应的 gh 账号删掉 GitHub 上名为 `<主机名>-<容器名>` 的注册。每个容器打印一行
-   `slr-<owner>--<repo>-<n>: removed; registration deleted`；GitHub 上找不到对应注册时只打印 `removed`。
-4. 确认仓库上一个 self-hosted runner 都不剩，下面这条应输出 `0`：
+   然后删掉本机在这个仓库上的全部注册。删注册用容器上记的 gh 账号（label `synchain-runner.account`）；
+   没有记录时用配置里同 owner 仓库的账号，再不然用 owner 名。
+
+   输出是每个容器一行 `<容器名>: removed`，每个注册一行 `<o>/<r>: registration <主机名>-slr-... deleted`，
+   最后一行 `pruned N container(s) and their registrations.`。退出码 0 表示全部做完；是 1 时看 `problems:`。
+
+   那个账号列不了 runner 时（比如容器是旧版建的、没记账号，owner 又是组织），`prune` 打印
+   `<o>/<r>: cannot list its runners as <account> (...)`，以退出码 1 结束。这时容器已经删了，
+   剩下的注册用第 3 步的命令、换有 admin 的账号删。
+3. 确认仓库上一个 self-hosted runner 都不剩，下面这条应输出 `0`：
 
    ```bash
    gh api repos/<o>/<r>/actions/runners --jq .total_count
@@ -90,20 +121,15 @@ public 仓库绝不能挂本机 runner。runner 容器能用本机 Docker，有�
    gh api -X DELETE repos/<o>/<r>/actions/runners/<id>
    ```
 
-两种情况 `prune` 用不了：
+`prune` 启动不了 Docker 时（Linux 上，或找不到 Docker Desktop），自己启动 Docker 再跑 `prune`。只删注册不够：
+容器带 `--restart unless-stopped`，Docker 一起来它们就回来。Docker 起来以后 `prune` 还是删不掉容器，就手动删，
+再用第 3 步的命令删注册：
 
-- **这个仓库是 runners.json 里唯一的仓库。** 删掉它以后配置里没有仓库，`prune` 会报 `config has no repos` 退出。
-  这时先不改配置，跑 `node <local-runner>/local-runner.mjs remove`（删掉全部容器和本机在 GitHub 上的注册），再删掉 runners.json。
-- **owner 是组织，gh 里没有同名账号。** `prune` 会报 `gh has no token for account <owner>` 退出，容器也没删。
-  手动做同样的事：
-
-  ```bash
-  docker ps -a --filter label=synchain-runner.repo=<o>/<r> --format '{{.Names}}'
-  docker stop -t 60 <容器名...>
-  docker rm -f <容器名...>
-  ```
-
-  再用上面第 4 步的命令列出并删掉注册。
+```bash
+docker ps -a --filter label=synchain-runner.repo=<o>/<r> --format '{{.Names}}'
+docker stop -t 60 <容器名...>
+docker rm -f <容器名...>
+```
 
 配置里的仓库已经变成 public 时，`up` / `ensure` 也会撤下它的容器和注册并打印警告。这是事后补救，不能代替上面的步骤。
 
@@ -126,8 +152,9 @@ gh api orgs/<org>/actions/runner-groups --jq '.runner_groups[] | [.name, .visibi
 ```
 
 中央 workflow 对 public 仓库一律跑 GitHub 的 runner，不看 `runner` 和 `fallback`，所以这三项公开后已经没有作用。
-删掉它们，workflow 更整洁，也不再多跑一个 `route` job。调用方钉在这个改动之前的版本（`@<sha> # v1.N.M`）时，
-`fallback: skip` 会让 DeepSeek 在公开后一直不跑，这种情况必须删。
+删掉它们，workflow 更整洁，`route` job 也不再运行（显示为 skipped）。调用方钉在 v2 发布前的 local-runner 试点提交
+（11bc55f 之前，即 50ce985…4e7e733）时，public 仓库会走 fallback，`fallback: skip` 让 DeepSeek 一直不跑。
+钉在 v2 及以后的只是多余，照样删。
 
 ```bash
 grep -rnE 'runner: *(auto|local)|fallback:|runner_status_token' .github/workflows
@@ -141,7 +168,10 @@ PR 事件用的是 PR 合并结果里的 workflow 文件，所以每个收 PR �
 gh secret delete RUNNER_STATUS_TOKEN -R <o>/<r>
 ```
 
-先合并再删。反过来做的话，中间这段时间仓库还是私有，route 拿不到 token，DeepSeek 会被跳过。
+先合并再删。合并之前本机 runner 已经撤了、secret 还在：route 看到没有本机 runner 在线，DeepSeek（`fallback: skip`）
+不跑，Haiku / Opus 用 GitHub 的 runner。反过来先删 secret 的话，到合并为止（仓库仍是私有）route 查不了 runner 状态，
+三个 review（含 DeepSeek）都在 GitHub 的 runner 上跑（花钱），运行页面有红色 error 注释。合并后调用方不再跑 route，
+删 secret 没有影响。
 
 最后请用户自己处理那个 fine-grained token（agent 改不了）：GitHub → Settings → Developer settings →
 Fine-grained tokens，打开 route 用的 token，从 Repository access 里移出这个仓库。它只剩这一个仓库时直接删掉 token。
@@ -180,7 +210,15 @@ fork PR 的批准策略在私有仓库上设不了（API 返回 422），放到�
 ### 5. workflow 里的其它私有假设
 
 - 公开仓库的 Actions 日志任何人都能看，**已有的运行记录和 artifact 也一起公开**。查 `run:` 里有没有打印内部地址、
-  内部数据或整份环境变量（`env`、`printenv`、`set -x`）。打印过敏感内容的旧运行用 `gh run delete <run-id> -R <o>/<r>` 删掉。
+  内部数据或整份环境变量（`env`、`printenv`、`set -x`）。打印过敏感内容的旧运行要删：先把它们列给用户（run id、
+  workflow、日期、打印了什么），用户确认后再 `gh run delete <run-id> -R <o>/<r>`。运行删了，日志和 artifact 也一起没了。
+- Actions 缓存也会被外人读到：fork 来的 PR 能恢复 base 分支上存的缓存，私有时期存下的也一样。
+
+  ```bash
+  gh cache list -R <o>/<r>
+  ```
+
+  缓存里可能有凭据或私有的构建产物时，列给用户，用户确认后 `gh cache delete --all -R <o>/<r>`。
 - 删掉调试日志开关，它们会把更多内容写进日志：
 
   ```bash
@@ -214,30 +252,64 @@ grep -rniE 'runner: *auto|RUNNER_STATUS_TOKEN|local-runner|synchain-local|self-h
 和用户过一遍：LICENSE 选好了没有；README 适不适合外人看；仓库里有没有不该公开的数据、内部文档、个人信息。
 issue、PR 讨论、wiki、release 也会一起公开。
 
+全部历史里提交的作者和提交者（名字和邮箱）也会公开。rebase、amend、cherry-pick 以后两者可能不同，所以两个都列。在第 1 步的 <克隆目录> 里列出来给用户看，看完删掉 <克隆目录>。第 1 步只跑了脚本、没有 <克隆目录> 时，先做一个镜像克隆（`gh repo clone <o>/<r> <克隆目录> -- --mirror`），列完同样删掉：
+
+```bash
+git -C <克隆目录> log --all --format='%an <%ae>%n%cn <%ce>' | sort -u
+```
+
+里面有用户不想公开的真实邮箱时，只能改写历史，由用户决定。
+
+这个仓库的私有 fork 不会跟着公开，它们会和它分开，各自成为独立的私有仓库。
+
 ## 转的那一步
 
-先确认检查里除了用户已经认可的项以外没有 FAIL：
+先跑检查：
 
 ```bash
 node <skill>/check-public.mjs <o>/<r> --scan-history
 ```
 
-用户确认后再改可见性：
+退出码必须是 0。唯一的例外是 gitleaks 的 FAIL，而且全是用户看过并认可的误报。「查不了」的 FAIL 不能认可。
+仓库已经在组织里时，「组织 runner group」也要查得了，做法见下面转移的第 2 步。
+
+问用户「现在做吗」之前，先提醒一句：公开以后任何人马上就能 clone、fork，这一步收不回来。
+用户说「现在做」以后再改可见性：
 
 ```bash
 gh repo edit <o>/<r> --visibility public --accept-visibility-change-consequences
 ```
 
-要转到组织再公开时，先转移（仓库仍是私有），再在新名字下改可见性：
+要转到组织再公开时，先转移（仓库仍是私有），在新名字下再查一遍，最后才改可见性。从转移起，`<o>` 指 synchain-oss。
 
-```bash
-gh api -X POST repos/<o>/<r>/transfer -f new_owner=synchain-oss
-gh repo edit synchain-oss/<r> --visibility public --accept-visibility-change-consequences
-```
+1. 转移。旧地址会重定向到新地址：
 
-转移后旧地址会重定向到新地址。组织的 Actions 政策是「selected actions」时，要放行
-`Synchain-oss/ci-workflows/.github/workflows/*@*` 和 `anthropics/claude-code-action@*`。
-用 `gh secret list -R synchain-oss/<r>` 确认 review 要用的 secret 都还在。
+   ```bash
+   gh api -X POST repos/<旧 owner>/<r>/transfer -f new_owner=synchain-oss
+   ```
+
+2. 在新名字下再跑检查。组织的 runner group 只有组织 admin 查得了，它的 gh token 还要带 `admin:org`。加 scope 要在浏览器里授权，而且会改用户存的登录，所以请用户自己运行这两条，查完再请用户去掉它：
+
+   ```bash
+   gh auth switch --user <组织 admin 账号>
+   gh auth refresh -h github.com -s admin:org
+   ```
+
+   然后跑检查：
+
+   ```bash
+   node <skill>/check-public.mjs synchain-oss/<r> --account <组织 admin 账号>
+   ```
+
+   退出码要是 0（例外同上）。查不了组织 runner group 时那一项是 FAIL，不能认可。查完请用户运行
+   `gh auth refresh -h github.com -r admin:org` 去掉这个 scope。
+3. 看组织的 Actions 政策。政策是「selected actions」时，要放行 `Synchain-oss/ci-workflows/.github/workflows/*@*`
+   和 `anthropics/claude-code-action@*`。再用 `gh secret list -R synchain-oss/<r>` 确认 review 要用的 secret 都还在。
+4. 提醒用户公开收不回来，用户说「现在做」以后改可见性：
+
+   ```bash
+   gh repo edit synchain-oss/<r> --visibility public --accept-visibility-change-consequences
+   ```
 
 ## 转之后
 
@@ -248,7 +320,7 @@ gh repo edit synchain-oss/<r> --visibility public --accept-visibility-change-con
    gh api repos/<o>/<r>/actions/permissions/fork-pr-contributor-approval
    ```
 
-2. 再跑一遍检查，应该没有 FAIL：
+2. 再跑一遍检查，退出码应是 0（例外同「转的那一步」）：
 
    ```bash
    node <skill>/check-public.mjs <o>/<r>
@@ -263,8 +335,8 @@ gh repo edit synchain-oss/<r> --visibility public --accept-visibility-change-con
    ```
 
    三路 review（DeepSeek、Haiku 的 pr-agent，Opus 的 claude-review）都应是 `success`，DeepSeek 不能是 `skipped`。
-   labels 是 `ubuntu-latest` 或 `ubuntu-slim`，runner 名里没有 `-slr-`。调用方删干净了就没有 `route` job；
-   还留着 `runner: auto` 时会多一个 `route`，它的 summary 写着 `runner: github (public repository)`。
+   labels 是 `ubuntu-latest` 或 `ubuntu-slim`，runner 名里没有 `-slr-`。调用方删干净了，`<调用方 job> / route`
+   显示为 skipped（没有运行）。还留着 `runner: auto` 时 route 会运行，它的 summary 写着 `runner: github (public repository)`。
 
 4. 打开公开仓库免费的安全功能（建议，问过用户再开）：
 
@@ -308,8 +380,10 @@ gh repo edit synchain-oss/<r> --visibility public --accept-visibility-change-con
    `gh api repos/<o>/<r>/collaborators --jq '.[].login'`。有别人时不要挂本机 runner，到这里为止。
 3. 把仓库加回 `~/.synchain-runner/runners.json`，然后跑 `node <local-runner>/local-runner.mjs ensure`。
    `ensure` 会撤下 public 仓库的 runner，所以一定在改完可见性之后跑。
-4. 用户在 route 用的 fine-grained token 的 Repository access 里加回这个仓库，复制 token，再跑
-   `node <local-runner>/local-runner.mjs set-status-token <account>`（从剪贴板读取，见 local-runner 的 SKILL.md）。
+4. **用户自己做，agent 不要替用户编辑、建或 Regenerate token**：按 local-runner SKILL.md「以后加一个仓库」第 3–4 步做。
+   token 已经删了，就按「第一次安装」第 2 步建一个，Repository access 选这个账号配置里的全部私有仓库。
+   token 的值只在创建或 Regenerate 时显示；Regenerate 会让旧值立刻失效，所以紧接着跑
+   `node <local-runner>/local-runner.mjs set-status-token <account>`。它把新值写进这个账号配置里所有仓库的 secret。
 5. 调用方加回 `runner: auto` 和 `runner_status_token: ${{ secrets.RUNNER_STATUS_TOKEN }}`，DeepSeek 那一路再加
    `fallback: skip`。写法见 README 的 "Local runner (private repos)"。
 6. 私有仓库的 Actions 设置里关掉「Run workflows from fork pull requests」。
