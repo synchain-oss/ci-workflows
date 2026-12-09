@@ -168,6 +168,9 @@ Caller additions (the rest of the caller stays as above):
       runner_status_token: ${{ secrets.RUNNER_STATUS_TOKEN }}
 ```
 
+When a repository goes from private to public, follow [`skills/go-public`](skills/go-public/SKILL.md):
+it removes the local runner before the switch, and its read-only `check-public.mjs` lists what is left.
+
 ## Versioning
 
 Callers use `@v2`, or, where repo rules forbid movable refs, `@<40-hex sha> # v2.N.M`.
