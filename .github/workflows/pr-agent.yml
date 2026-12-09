@@ -19,9 +19,13 @@ name: pr-agent (reusable)
 # - The image is pinned by digest (PR_AGENT_IMAGE below). The upstream action's
 #   Dockerfile is `FROM pragent/pr-agent:github_action`, a moving tag, so pinning the
 #   action SHA never pinned the code. bump-pr-agent.yml opens a PR when a release ships.
-# - The image runs via `docker run`, not `uses: docker://...`: repos whose Actions
-#   policy is "selected actions" reject docker:// steps at startup, and the allow list
-#   has no syntax for images.
+# - The image runs via the docker CLI (create / cp / start), not `uses: docker://...`:
+#   repos whose Actions policy is "selected actions" reject docker:// steps at startup,
+#   and the allow list has no syntax for images.
+# - runner: auto moves the job to the owner's local self-hosted runner when one is online
+#   (private repos only; skills/local-runner/SKILL.md). The route job decides; fallback says what
+#   happens when no local runner is online (ubuntu-latest, or skip). When route cannot check
+#   (runner_status_token missing or failing) the job runs on ubuntu-latest with an error.
 
 on:
   workflow_call:
@@ -102,18 +106,164 @@ on:
         description: Repo-specific text appended to the review / describe instructions.
         type: string
         default: ""
+      runner:
+        description: >-
+          github = GitHub-hosted ubuntu-latest (default). auto = the owner's local
+          self-hosted runner (skills/local-runner/SKILL.md) when one carrying local_label is online,
+          else `fallback` (ubuntu-latest when the status cannot be checked). local = always the
+          local runner, no online check and no token needed (the job waits up to 24 h for one).
+          A public repository always runs on GitHub-hosted runners (free), whatever runner and
+          fallback say.
+        type: string
+        default: github
+      fallback:
+        description: >-
+          runner: auto, private repositories, when the check shows no local runner online.
+          github = run on ubuntu-latest; skip = do not run. When the check cannot run
+          (runner_status_token missing or failing) the review runs on ubuntu-latest either way.
+        type: string
+        default: github
+      local_label:
+        description: Custom label of the local runners (they also carry self-hosted and Linux).
+        type: string
+        default: synchain-local
     secrets:
       api_key:
         description: Key for the selected provider.
         required: true
+      runner_status_token:
+        description: >-
+          runner: auto only. Fine-grained token with Administration read-only on the caller
+          repository (GITHUB_TOKEN cannot list a repository's runners). Missing or failing:
+          the review runs on ubuntu-latest, also with fallback: skip, and the run gets an
+          error annotation.
+        required: false
 
 permissions: {}
 
 jobs:
+  # runner: auto only. Picks the local runner when GitHub shows one online, else the fallback
+  # (GitHub-hosted when the status cannot be checked).
+  # Runs on ubuntu-slim for a few seconds (billed as one slim minute). Its `if` repeats the
+  # pr-agent job's conditions so it never runs for a PR that pr-agent skips: keep them in step.
+  # The pr-agent job joins its cancel-in-progress group only after route finishes, so without
+  # this group an older push whose route finished last would cancel the newer push's review.
+  # A newer push's route cancels the older route; that run's pr-agent job is then skipped
+  # (route set no run=true), and runner: github callers skip route altogether.
+  route:
+    if: >-
+      inputs.runner != 'github' &&
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.draft == false &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.type != 'Bot' &&
+      github.event.sender.type != 'Bot' &&
+      (
+        contains(fromJSON(inputs.base_branches), '*') ||
+        contains(fromJSON(inputs.base_branches), github.event.pull_request.base.ref)
+      ) &&
+      !(
+        contains(fromJSON(inputs.promotion_heads), github.event.pull_request.head.ref) &&
+        contains(fromJSON(inputs.promotion_bases), github.event.pull_request.base.ref)
+      )
+    concurrency:
+      group: pr-agent-route-${{ inputs.provider }}-${{ github.repository }}-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      run: ${{ steps.pick.outputs.run }}
+      runs_on: ${{ steps.pick.outputs.runs_on }}
+    steps:
+      - name: Pick the runner
+        id: pick
+        shell: bash
+        env:
+          RUNNER_MODE: ${{ inputs.runner }}
+          FALLBACK: ${{ inputs.fallback }}
+          LOCAL_LABEL: ${{ inputs.local_label }}
+          HOSTED: ubuntu-latest
+          PRIVATE: ${{ github.event.repository.private }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ secrets.runner_status_token }}
+        # The same script is in claude-review.yml: change both. It never fails. When the status
+        # check cannot run (no token, API error) the review runs on GitHub-hosted runners, also
+        # with fallback: skip, and the run gets an error annotation; only "checked, nothing
+        # online" uses the fallback. A bad runner / local_label value uses the fallback too.
+        run: |
+          set -uo pipefail
+          case "$FALLBACK" in
+            github|skip) ;;
+            *) echo "::error::fallback must be github or skip, got '$FALLBACK'; using github"; FALLBACK=github ;;
+          esac
+          where=fallback
+          public=0
+          if [ "$PRIVATE" != true ]; then
+            public=1
+            echo "::notice::public repository: runs on GitHub-hosted runners (free); the local runner is for private repositories only"
+          elif [ "$RUNNER_MODE" != auto ] && [ "$RUNNER_MODE" != local ]; then
+            echo "::error::runner must be github, auto or local, got '$RUNNER_MODE'; using the fallback"
+          elif ! [[ "$LOCAL_LABEL" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "::error::local_label '$LOCAL_LABEL' is not a plain label; using the fallback"
+          elif [ "$RUNNER_MODE" = local ]; then
+            where=local
+            echo "runner: local, without an online check (the job waits for a local runner)"
+          elif [ -z "${GH_TOKEN:-}" ]; then
+            where=unknown
+            why="runner_status_token is not set"
+          elif ! labels=$(gh api --paginate "repos/$REPO/actions/runners?per_page=100" \
+                  --jq '.runners[] | select(.status == "online") | [.labels[].name | ascii_downcase] | join(",")' 2>&1); then
+            where=unknown
+            why="the runners API call failed: ${labels//$'\n'/ }"
+          else
+            want=$(printf '%s' "$LOCAL_LABEL" | tr '[:upper:]' '[:lower:]')
+            online=0
+            while IFS= read -r line; do
+              case ",$line," in *",$want,"*) online=$((online + 1)) ;; esac
+            done <<< "$labels"
+            if [ "$online" -gt 0 ]; then
+              where=local
+              echo "$online local runner(s) with label $LOCAL_LABEL online"
+            else
+              echo "no local runner with label $LOCAL_LABEL online"
+            fi
+          fi
+          if [ "$public" = 1 ]; then
+            where="github (public repository)"
+            run=true
+            runs_on="\"$HOSTED\""
+          elif [ "$where" = local ]; then
+            run=true
+            runs_on=$(printf '["self-hosted","Linux","%s"]' "$LOCAL_LABEL")
+          elif [ "$where" = unknown ]; then
+            # Not knowing is not "nothing online": even with fallback: skip the review runs, on
+            # a GitHub-hosted runner, and the error asks for a new token.
+            where="github (runner status unknown)"
+            run=true
+            runs_on="\"$HOSTED\""
+            echo "::error::could not check the local runner status, so this review runs on a GitHub-hosted runner. Set or renew the RUNNER_STATUS_TOKEN secret (fine-grained, Administration read-only on this repository; skills/local-runner/SKILL.md). Cause: $why"
+          elif [ "$FALLBACK" = skip ]; then
+            run=false
+            runs_on="\"$HOSTED\""
+            echo "::notice::local runner not available and fallback is skip: this review does not run"
+          else
+            run=true
+            runs_on="\"$HOSTED\""
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "runs_on=$runs_on" >> "$GITHUB_OUTPUT"
+          echo "runner: $where -> run=$run runs-on=$runs_on" >> "$GITHUB_STEP_SUMMARY"
+          echo "runner: $where -> run=$run runs-on=$runs_on"
   pr-agent:
+    needs: route
     # Same-repo, non-draft, human PRs only (fork PRs get no secrets anyway; bot PRs and
     # bot pushes would only burn tokens), on the configured bases, never on promotions.
+    # With runner: auto it also needs route to have picked a runner; !cancelled() lets it run
+    # when route was skipped (runner: github).
     if: >-
+      !cancelled() &&
+      (inputs.runner == 'github' || needs.route.outputs.run == 'true') &&
       github.event_name == 'pull_request' &&
       github.event.pull_request.draft == false &&
       github.event.pull_request.head.repo.full_name == github.repository &&
@@ -133,7 +283,8 @@ jobs:
       group: pr-agent-${{ inputs.provider }}-${{ github.repository }}-${{ github.event.pull_request.number }}
       cancel-in-progress: true
     # Docker action: needs a runner with a docker daemon (ubuntu-slim has none).
-    runs-on: ubuntu-latest
+    # ubuntu-latest, or the local runner that route picked (runner: auto).
+    runs-on: ${{ fromJSON(needs.route.outputs.runs_on || '"ubuntu-latest"') }}
     # describe -> review run one after another; each call may take up to
     # ai_timeout (15 min). Typical runs take minutes.
     timeout-minutes: 90
@@ -163,7 +314,7 @@ jobs:
           PERSISTENT: ${{ inputs.persistent_comments }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
           # job.workflow_* describe this reusable workflow (github.workflow_* describe the
-          # caller's file). Callers on a moving tag (@v1) can audit which commit ran.
+          # caller's file). Callers on a moving tag (@v2) can audit which commit ran.
           CENTRAL_REF: ${{ job.workflow_ref }}
           CENTRAL_SHA: ${{ job.workflow_sha }}
         run: |
@@ -283,13 +434,26 @@ jobs:
                 ;;
             esac
           done < <(env -0)
-          docker run --rm \
+          # The event file is copied in (docker create / cp / start), not bind-mounted: on the
+          # local runner the runner itself is a container that talks to the host's docker
+          # daemon, and a bind-mount source is a path on the daemon's host, where
+          # $GITHUB_EVENT_PATH does not exist (docker would mount an empty directory).
+          # `docker start -a` returns the container's exit status.
+          # `--rm` ensures the container removes itself when it exits even if the step is
+          # force-killed before the EXIT trap runs.
+          event_dir=$(mktemp -d "${RUNNER_TEMP:-/tmp}/pr-agent-event.XXXXXX")
+          mkdir -p "$event_dir/workflow"
+          cp "$GITHUB_EVENT_PATH" "$event_dir/workflow/event.json"
+          chmod -R a+rX "$event_dir"
+          cid=$(docker create --rm \
             -e GITHUB_ACTIONS=true \
             -e GITHUB_EVENT_NAME \
             -e GITHUB_EVENT_PATH=/github/workflow/event.json \
-            -v "$GITHUB_EVENT_PATH:/github/workflow/event.json:ro" \
             "${args[@]}" \
-            "$PR_AGENT_IMAGE"
+            "$PR_AGENT_IMAGE")
+          trap 'docker rm -f "$cid" >/dev/null 2>&1 || true; rm -rf "$event_dir"' EXIT
+          docker cp "$event_dir/." "$cid:/github"
+          docker start -a "$cid"
         env:
           GITHUB_TOKEN: ${{ github.token }}
 

@@ -44,7 +44,7 @@ permissions: {}
 jobs:
   pr-agent:
     permissions: { contents: read, issues: write, pull-requests: write }
-    uses: Synchain-oss/ci-workflows/.github/workflows/pr-agent.yml@v1
+    uses: Synchain-oss/ci-workflows/.github/workflows/pr-agent.yml@v2
     with:
       provider: opencode-go
       ignore_globs: '["package-lock.json", "**/package-lock.json"]'
@@ -63,7 +63,7 @@ permissions: {}
 jobs:
   claude-pr-review:
     permissions: { contents: read, pull-requests: write, issues: write, actions: read }
-    uses: Synchain-oss/ci-workflows/.github/workflows/claude-review.yml@v1
+    uses: Synchain-oss/ci-workflows/.github/workflows/claude-review.yml@v2
     with:
       focus: |
         - 正确性与回归风险
@@ -84,7 +84,7 @@ permissions: {}
 jobs:
   deepseek-pr-review:
     permissions: { contents: read, pull-requests: write, issues: write }
-    uses: Synchain-oss/ci-workflows/.github/workflows/deepseek-review.yml@v1
+    uses: Synchain-oss/ci-workflows/.github/workflows/deepseek-review.yml@v2
     with:
       pr_number: ${{ inputs.pr_number }}
       provider: opencode-go
@@ -102,7 +102,7 @@ Notes for callers:
   Update required status checks when switching a repo over.
 - Repos whose Actions policy is "selected actions" must allow
   `Synchain-oss/ci-workflows/.github/workflows/*@*` and `anthropics/claude-code-action@*`.
-  pr-agent runs through `docker run`, so no image needs allowing.
+  pr-agent runs via the docker CLI (create / cp / start), so no image needs allowing.
 - A repo `.pr_agent.toml` is still read by pr-agent and can override these settings.
   Keep `[config]` model / fallback / token keys out of it.
 - `extra_prompt` is the last part of the claude-review / deepseek-review prompt, so a
@@ -111,21 +111,83 @@ Notes for callers:
   body, e.g. a sign-off as its last line); `review_labels: false` stops /review from
   adding "Review effort" / "Possible security concern" labels.
 
+## Local runner (private repos)
+
+The AI review jobs mostly wait on a model API, so on private repositories (where Actions
+minutes cost money) they can run on the owner's own machine: a self-hosted runner in Docker,
+managed by [`skills/local-runner`](skills/local-runner/SKILL.md) (a Claude Code skill plus
+`local-runner.mjs`; setup steps are in its SKILL.md). Self-hosted minutes are not billed.
+
+With `runner: auto` a short `route` job (ubuntu-slim, a few seconds) asks GitHub whether a
+runner with the label `synchain-local` is online for the repository:
+
+| | local runner online | no local runner online | status unknown (token missing or expired, or the runners API call failed) |
+|---|---|---|---|
+| `pr-agent.yml` | local runner | `fallback: github` → ubuntu-latest; `fallback: skip` → no review | ubuntu-latest, error annotation |
+| `claude-review.yml` | local runner | `fallback: github` → ubuntu-slim; `fallback: skip` → no review | ubuntu-slim, error annotation |
+
+- The default stays `runner: github`, so callers that do not opt in skip the `route` job
+  (PRs show a skipped `<caller> / route` check; the main job's check name is unchanged).
+  A public repository always runs on GitHub-hosted runners (free), regardless of `runner`
+  and `fallback`.
+- `runner: local` skips the online check (no token needed): the review always goes to the
+  local runner and waits for one, up to GitHub's 24-hour queue limit.
+- Listing a repository's runners needs the Administration permission, which `GITHUB_TOKEN`
+  cannot have. Pass a fine-grained token with **Administration: read-only** on the repository
+  as `runner_status_token`. Without it, when it has expired, or when the runners API call
+  fails, route cannot check: the review runs on a GitHub-hosted runner, also with
+  `fallback: skip`, and the run gets an error annotation with the cause. `fallback: skip`
+  skips only when route checked and saw no local runner online.
+- Route decides once. A review it sends to the local runner waits for that runner: if the
+  machine sleeps or shuts down after route ran, the review waits (at most 24 hours) and runs
+  when the machine is back, unless a newer push cancels it. After a failure on the local
+  runner use "Re-run all jobs" (`gh run rerun <id>` without `--failed`), so route decides
+  again; "Re-run failed jobs" reuses route's old answer.
+- Each route job has its own concurrency group (`cancel-in-progress`), so a newer push's
+  route cancels an older one still running and the older run's review is skipped. Without
+  it the review of whichever route finished last would cancel the other.
+- The local runner refuses every job that is not from the private repository it is
+  registered to, and every pull request from a fork (`job-started.sh`, a runner job-started
+  hook). The hook fails the job and kills its worker process (`Runner.Worker`): a failed hook
+  alone does not stop `if: always()` steps or actions' `pre:` steps. This is a backstop for a
+  repository that turns public with its runner still registered; the skill's procedure
+  removes the runner first. GitHub shows a refused job only as failed, with no log, since the
+  worker dies before uploading anything; the hook also writes the reason to
+  `/var/log/synchain-runner/refused.log` in the container, and `local-runner.mjs status` /
+  `ensure` list recent refusals as warnings.
+- The local image copies the ubuntu-latest layout (`/home/runner/actions-runner`,
+  `/home/runner/work`), which claude-review's Read deny rules rely on.
+
+Caller additions (the rest of the caller stays as above):
+
+```yaml
+    with:
+      runner: auto
+      fallback: skip          # DeepSeek: skip when the machine is off; omit for Haiku / Opus
+    secrets:
+      runner_status_token: ${{ secrets.RUNNER_STATUS_TOKEN }}
+```
+
 ## Versioning
 
-Callers use `@v1`, or, where repo rules forbid movable refs, `@<40-hex sha> # v1.N.M`.
-Every release gets an immutable `v1.N.M` tag (lets Dependabot propose SHA bumps), and
-`v1` moves to it after the change has been checked on a pilot PR:
+Callers use `@v2`, or, where repo rules forbid movable refs, `@<40-hex sha> # v2.N.M`.
+Every release gets an immutable `v2.N.M` tag (lets Dependabot propose SHA bumps), and
+`v2` moves to it after the change has been checked on a pilot PR:
 
 ```sh
-git tag -a v1.N.M -m v1.N.M <commit> && git push origin v1.N.M
-git tag -f -a v1 -m v1 <commit> && git push -f origin v1
+git tag -a v2.N.M -m v2.N.M <commit> && git push origin v2.N.M
+git tag -f -a v2 -m v2 <commit> && git push -f origin v2
 ```
+
+`v2` added the local runner (`runner`, `fallback`, `local_label`, `runner_status_token`) and
+the `route` job. Everything else is unchanged, so moving a caller from `@v1` to `@v2` needs no
+other edit; the caller gains one `route` check, which shows as skipped unless it opts in.
+`v1` stays at `v1.3.4` and receives no further changes.
 
 Tags `v*` can only be created, moved or deleted by organization admins (ruleset).
 
 The pr-agent and claude-review step summaries record `job.workflow_sha`, so a caller on
-`@v1` can tell which version ran. For a ref that is an annotated tag (`@v1`, `@v1.N.M`)
+`@v2` can tell which version ran. For a ref that is an annotated tag (`@v2`, `@v2.N.M`)
 GitHub reports the tag object's SHA, not the commit; `git rev-parse <sha>^{commit}` in a
 clone (or `gh api repos/Synchain-oss/ci-workflows/git/tags/<sha> --jq .object.sha`) gives
 the commit. A caller pinned to a commit SHA sees that commit.
