@@ -297,20 +297,21 @@ function planCollisions(standard, items, migrations, desired, deleted) {
     const projected = item.labels.filter((name) => !deleted.has(key(name)))
       .map((from) => ({ from, to: migrations.get(key(from))?.to ?? from }));
     for (const { prefix } of exclusive) {
-      const current = item.labels.filter((name) => hasPrefix(name, prefix));
-      if (current.length > 1) existing.push({ item, prefix, current });
-      const original = new Set(current.map(key));
-      const introduced = (names) => names.size > 1 && [...names.keys()].some((name) => !original.has(name));
       const group = projected.filter(({ to }) => hasPrefix(to, prefix));
       const names = new Map(group.map(({ to }) => [key(to), to]));
-      if (!introduced(names)) continue;
+      // Labels already in this group that migration keeps in it. Deleted or moved-out labels no longer conflict.
+      const staying = group.filter(({ from }) => hasPrefix(from, prefix));
+      const conflicts = (labels) => new Set(labels.map(({ to }) => key(to))).size > 1;
+      const introduced = (labels) => conflicts(labels) && labels.some(({ from }) => !hasPrefix(from, prefix));
+      if (conflicts(staying)) existing.push({ item, prefix, current: staying.map(({ from }) => from) });
+      if (!introduced(group)) continue;
 
       const primaryTypes = group.filter(({ from, to }) => registered.has(key(to)) && !moveIfOtherType.has(key(from)));
       const unknown = prefix === "type/" ? [...names.values()].filter((name) => !registered.has(key(name))) : [];
       const actions = [];
-      const remaining = new Map();
+      const remaining = [];
       for (const { from, to } of group) {
-        if (dropIfOther.has(key(to)) && !(current.length > 1 && original.has(key(from))) &&
+        if (dropIfOther.has(key(to)) && !(conflicts(staying) && hasPrefix(from, prefix)) &&
             group.some((label) => !dropIfOther.has(key(label.to)))) {
           actions.push({ from });
         } else if (prefix === "type/" && !unknown.length && moveIfOtherType.has(key(from)) &&
@@ -318,10 +319,11 @@ function planCollisions(standard, items, migrations, desired, deleted) {
           const area = moveIfOtherType.get(key(from));
           actions.push({ from, to: desired.get(key(area))?.name ?? area });
         } else {
-          remaining.set(key(to), to);
+          remaining.push({ from, to });
         }
       }
-      const collision = { item, prefix, proposed: [...names.values()], actions, remaining: [...remaining.values()] };
+      const collision = { item, prefix, proposed: [...names.values()], actions,
+        remaining: [...new Map(remaining.map(({ to }) => [key(to), to])).values()] };
       if (introduced(remaining)) manual.push({ ...collision, unknown });
       else automatic.push(collision);
     }

@@ -661,6 +661,42 @@ test("existing exclusive conflicts are listed separately without blocking or cha
   assert.deepEqual(github.writes(), []);
 });
 
+test("labels that migration deletes or moves out of a group do not count as existing conflicts", () => {
+  const manifest = getLabels(...new Set([...standard.profiles.core, "flag/frozen-contract", "status/needs-decision"]));
+  const github = fakeGitHub({
+    labels: [...manifest.labels.filter(({ name }) => !["flag/frozen-contract", "status/needs-decision"].includes(name)),
+      label("status/frozen-contract"), label("status/old"), label("needs-decision")],
+    items: [
+      item(1, ["status/frozen-contract", "status/needs-triage", "needs-decision"]),
+      item(2, ["status/old", "status/needs-triage", "needs-decision"]),
+      item(3, ["status/old", "status/needs-triage"]),
+    ],
+  });
+  const logs = [];
+  const saved = savePlan({ github, manifest, logs, flags: ["--prune"] });
+  assert.equal(JSON.parse(saved.text).blocked, false, logs.join("\n"));
+  assert.doesNotMatch(logs.join("\n"), /Existing conflicts|Manual collision/);
+  assert.equal(cli("apply", { github, saved }).code, 0);
+  assert.deepEqual(github.state.items.map(({ labels }) => [...labels].sort()),
+    [["flag/frozen-contract", "status/needs-decision"], ["status/needs-decision"], ["status/needs-triage"]]);
+});
+
+test("a rename inside a group does not turn an existing conflict into a blocking collision", () => {
+  const manifest = getLabels(...standard.profiles.core);
+  const github = fakeGitHub({
+    labels: [...manifest.labels.filter(({ name }) => name !== "type/feature"), label("type/feat"), label("status/needs-repro")],
+    items: [
+      item(1, ["type/bug", "type/feat"]),
+      item(2, ["status/needs-triage", "status/needs-repro"], { state: "closed" }),
+    ],
+  });
+  const logs = [];
+  const saved = savePlan({ github, manifest, logs });
+  assert.equal(JSON.parse(saved.text).blocked, false, logs.join("\n"));
+  assert.match(logs.join("\n"), /Existing conflicts .*\n  Issue #1 type\/ .*type\/bug, type\/feat.*\n  Issue #2 status\//);
+  assert.doesNotMatch(logs.join("\n"), /Manual collision|Automatic collision/);
+});
+
 test("every topic mapping preserves a primary type and topic-only conflicts stay manual", () => {
   const cases = [
     ["ux-a11y", "area/a11y"], ["accessibility", "area/a11y"], ["perf", "area/perf"],
