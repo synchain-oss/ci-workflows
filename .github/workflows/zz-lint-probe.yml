@@ -1,0 +1,11 @@
+# Throwaway probe: checks that SARIF still uploads when zizmor fails. Never merged.
+name: zz lint probe
+on:
+  pull_request_target:
+permissions: {}
+jobs:
+  noop:
+    if: false
+    runs-on: ubuntu-slim
+    steps:
+      - run: 'true'
