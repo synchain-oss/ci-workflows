@@ -18,7 +18,8 @@ name: pr-agent (reusable)
 #   billing after the client gives up, so a short timeout + retry paid 2-3x per call.
 # - The image is pinned by digest (PR_AGENT_IMAGE below). The upstream action's
 #   Dockerfile is `FROM pragent/pr-agent:github_action`, a moving tag, so pinning the
-#   action SHA never pinned the code. bump-pr-agent.yml opens a PR when a release ships.
+#   action SHA never pinned the code. bump-pr-agent.yml opens an issue when a release ships
+#   (it cannot push workflow changes); a maintainer edits the pin and opens the PR.
 # - The image runs via the docker CLI (create / cp / start), not `uses: docker://...`:
 #   repos whose Actions policy is "selected actions" reject docker:// steps at startup,
 #   and the allow list has no syntax for images.
@@ -294,8 +295,9 @@ jobs:
       pull-requests: write
     env:
       # Image index digest of pragent/pr-agent:<version>-github_action (version in the
-      # trailing comment). bump-pr-agent.yml rewrites this one line after checking the
-      # image's provenance attestation; re-check the config keys below on every bump.
+      # trailing comment). bump-pr-agent.yml opens an issue with the new value of this one line
+      # after checking the image's provenance attestation; a maintainer edits it by hand.
+      # Re-check the config keys below on every bump.
       PR_AGENT_IMAGE: pragent/pr-agent@sha256:94c7134dc1d6addde4e3d62738d6076996e3cf0ef561fc5e15eb72d46667e2dd # 0.51.0-github_action
     steps:
       - name: Resolve provider settings
