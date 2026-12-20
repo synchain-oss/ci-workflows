@@ -1,0 +1,71 @@
+name: workflow lint (this repo)
+
+# Runs the reusable workflow-lint.yml from the same commit on this repository, plus syntax
+# checks for the skills' scripts. Runs on every PR (not only `.github/**`), so its checks
+# can be required by the main ruleset without blocking PRs that touch other paths.
+# This repository is public: zizmor's SARIF goes to code scanning from a separate job that
+# alone holds `security-events: write`.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: workflow-lint-self-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  workflow-lint:
+    permissions:
+      contents: read        # the called job checks out this repository
+    uses: ./.github/workflows/workflow-lint.yml
+    with:
+      shellcheck_paths: '.github/scripts/*.sh skills/*.sh'
+      sarif: ${{ !github.event.repository.private }}
+
+  scripts:
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    permissions:
+      contents: read        # actions/checkout
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Shell scripts under skills/ and .github/scripts/ are shellchecked by workflow-lint.
+      - name: node --check on the skills' scripts
+        run: |
+          set -euo pipefail
+          node --version
+          mapfile -t files < <(git ls-files -- 'skills/*.mjs' 'skills/*.js' '.github/*.mjs' '.github/*.js')
+          [ "${#files[@]}" -gt 0 ] || { echo "::error::no script found"; exit 1; }
+          for f in "${files[@]}"; do
+            echo "node --check $f"
+            node --check "$f"
+          done
+
+  code-scanning:
+    needs: workflow-lint
+    # Public repository only, and not for PRs from forks (their token cannot write).
+    if: >-
+      ${{ !cancelled() && needs.workflow-lint.result != 'skipped' && !github.event.repository.private
+      && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    permissions:
+      contents: read          # upload-sarif reads the commit being analysed
+      security-events: write  # upload zizmor's SARIF to code scanning
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: zizmor-sarif
+          path: sarif
+
+      - uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: sarif/zizmor.sarif
+          category: zizmor

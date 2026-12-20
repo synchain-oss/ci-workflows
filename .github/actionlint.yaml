@@ -1,0 +1,13 @@
+# actionlint config for this repository (workflow-lint.yml uses it instead of its
+# generated one when present).
+self-hosted-runner:
+  labels:
+    # Label of the local self-hosted runners (skills/local-runner); pr-agent.yml and
+    # claude-review.yml send jobs to it through `runner: auto | local`.
+    - synchain-local
+paths:
+  .github/workflows/**/*.{yml,yaml}:
+    ignore:
+      # job.workflow_ref / job.workflow_sha are real job context properties for reusable
+      # workflows; actionlint 1.7.12 does not know them yet.
+      - 'property "workflow_(ref|sha)" is not defined in object type'
