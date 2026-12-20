@@ -1,0 +1,17 @@
+# zizmor exceptions for this repository. Each entry says why the finding is intended.
+# workflow-lint.yml fails at `high` and above; the entries below are below that today
+# and are recorded so the threshold can be lowered without re-triaging them.
+rules:
+  artipacked:
+    ignore:
+      # The only checkout in claude-review.yml keeps the default persisted credentials on
+      # purpose: in tag mode anthropics/claude-code-action first fetches the PR branch with
+      # them (needed for private repositories), then swaps in its own token and deletes
+      # them. The job uploads no artifacts and the model has no shell. See the comment
+      # on that checkout.
+      - claude-review.yml
+  self-repository:
+    ignore:
+      # Calls workflow-lint.yml from the same commit with the long-standing `./` form;
+      # check-pins.sh accepts `./` local paths and would reject the newer `$/` form.
+      - workflow-lint-self.yml
