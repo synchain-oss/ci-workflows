@@ -1,0 +1,27 @@
+name: 缺陷报告 / Bug report
+description: 报告错误的行为或显示 / Report incorrect behavior or display
+labels: [type/bug, status/needs-triage]
+body:
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际发生了什么？ / What happened?
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 预期是什么？ / What did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: 复现步骤 / Steps to reproduce
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: 版本与环境 / Version and environment
+      description: 填写版本、操作系统，以及适用的宿主和插件格式。 / Include the version, OS, and any relevant host and plug-in format.

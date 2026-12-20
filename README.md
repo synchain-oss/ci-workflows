@@ -195,6 +195,10 @@ GitHub reports the tag object's SHA, not the commit; `git rev-parse <sha>^{commi
 clone (or `gh api repos/Synchain-oss/ci-workflows/git/tags/<sha> --jq .object.sha`) gives
 the commit. A caller pinned to a commit SHA sees that commit.
 
+## Issue labels
+
+Issues and PRs share an organization-wide label standard. See the [label rules and migration guide](labels/README.md) for repository profiles and synchronization.
+
 ## Pinning rule
 
 Every third-party reference in this repo must be immutable, because a moved tag would

@@ -1,0 +1,28 @@
+name: labels check
+
+on:
+  pull_request:
+    paths:
+      - 'labels/**'
+      - '.github/workflows/labels-check.yml'
+
+permissions: {}
+
+jobs:
+  labels-check:
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Check standard
+        run: node labels/sync-labels.mjs check-standard
+      - name: Test label synchronization
+        run: node labels/test/run.mjs
