@@ -10,7 +10,9 @@ name: bump pr-agent image
 # and the maintainers decided not to add another credential for it.
 # Nothing changes for callers until a human merges that PR and moves the v2 tag.
 #
-# Issues it manages (each title is matched exactly, among open issues only):
+# Issues it manages (each title is matched exactly, among open issues opened by
+# github-actions[bot] only; this is a public repository, so an issue anyone else opens with
+# the same title is ignored and cannot take the place of the workflow's own issue):
 # - "pr-agent <version> is out": opened once per version. If an open issue with that title
 #   exists already, the run leaves it alone (a weekly comment would only be noise).
 #   Closing it without bumping makes the next run open a new one.
@@ -55,12 +57,21 @@ jobs:
           image_tag="${version}-github_action"
 
           token=$(curl -fsSL "https://auth.docker.io/token?service=registry.docker.io&scope=repository:pragent/pr-agent:pull" | jq -r .token)
-          digest=$(curl -fsSI \
+          headers="$RUNNER_TEMP/manifest-headers.txt"
+          code=$(curl -sS -I -o /dev/null -D "$headers" -w '%{http_code}' \
             -H "Authorization: Bearer $token" \
             -H "Accept: application/vnd.oci.image.index.v1+json" \
             -H "Accept: application/vnd.docker.distribution.manifest.list.v2+json" \
-            "https://registry-1.docker.io/v2/pragent/pr-agent/manifests/${image_tag}" \
-            | tr -d '\r' | awk -F': ' 'tolower($1) == "docker-content-digest" {print $2}')
+            "https://registry-1.docker.io/v2/pragent/pr-agent/manifests/${image_tag}")
+          if [ "$code" = "404" ]; then
+            # Upstream sometimes publishes the release before the image. That is not a failure:
+            # report nothing and look again next week.
+            echo "::notice::pragent/pr-agent:${image_tag} is not on Docker Hub yet (release ${tag}); checking again next run"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          [ "$code" = "200" ] || { echo "::error::manifest request for pragent/pr-agent:${image_tag} returned HTTP ${code}"; exit 1; }
+          digest=$(tr -d '\r' < "$headers" | awk -F': ' 'tolower($1) == "docker-content-digest" {print $2}')
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no digest for pragent/pr-agent:${image_tag}"; exit 1; }
 
           current=$(grep -oE 'PR_AGENT_IMAGE: pragent/pr-agent@sha256:[0-9a-f]{64} # [0-9.]+-github_action' "$FILE")
@@ -85,9 +96,13 @@ jobs:
             --repo The-PR-Agent/pr-agent
             --signer-workflow The-PR-Agent/pr-agent/.github/workflows/publish.yml
             --source-ref "refs/tags/${TAG}")
-          # The command line and gh's output are kept for the issue. The step fails (pipefail)
-          # when the verification fails, and then no "is out" issue is opened.
-          { printf '$ %s\n' "${cmd[*]}"; "${cmd[@]}" 2>&1; } | tee "$RUNNER_TEMP/attestation.txt"
+          # Without a TTY, gh prints nothing when the verification passes, so the run also asks
+          # for the verified signing certificate's source ref, commit, signer workflow and run,
+          # and the issue quotes them. A failed verification exits non-zero, fails this step
+          # (gh's error goes to the log), and then no "is out" issue is opened.
+          filter='.[] | .verificationResult.signature.certificate | {sourceRepositoryRef, sourceRepositoryDigest, buildSignerURI, runInvocationURI}'
+          "${cmd[@]}" --format json --jq "$filter" > "$RUNNER_TEMP/attestation.json"
+          { printf '$ %s\n' "${cmd[*]}"; jq . "$RUNNER_TEMP/attestation.json"; } | tee "$RUNNER_TEMP/attestation.txt"
 
       - name: Open an issue for the new version
         id: issue
@@ -110,8 +125,8 @@ jobs:
             title="pr-agent ${VERSION} is out"
           fi
 
-          existing=$(gh issue list --state open --limit 200 --json number,title \
-            | jq -r --arg t "$title" '[.[] | select(.title == $t)] | first | .number // empty')
+          existing=$(gh issue list --state open --author "github-actions[bot]" --limit 200 --json number,title,author \
+            | jq -r --arg t "$title" '[.[] | select(.title == $t and .author.login == "app/github-actions")] | first | .number // empty')
           if [ -n "$existing" ]; then
             echo "issue #${existing} \"${title}\" is already open; nothing to do"
             exit 0
@@ -135,7 +150,7 @@ jobs:
 
           Run: ${RUN_URL}
 
-          The same command can be re-run locally; its output in that run was:
+          The command below can be re-run locally; it exits 0 and prints nothing when the check passes. The run also recorded the signing certificate of the verified attestation:
 
           ${evidence}
 
@@ -172,8 +187,8 @@ jobs:
           Nothing was changed. Fix the cause and re-run the workflow (\`workflow_dispatch\`); close this issue when it is resolved.
           EOF
 
-          existing=$(gh issue list --state open --limit 200 --json number,title \
-            | jq -r --arg t "$title" '[.[] | select(.title == $t)] | first | .number // empty')
+          existing=$(gh issue list --state open --author "github-actions[bot]" --limit 200 --json number,title,author \
+            | jq -r --arg t "$title" '[.[] | select(.title == $t and .author.login == "app/github-actions")] | first | .number // empty')
           if [ -n "$existing" ]; then
             gh issue comment "$existing" --body-file "$body_file"
           else

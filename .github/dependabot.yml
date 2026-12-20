@@ -11,8 +11,10 @@ updates:
       day: monday
     # Wait until a release is 7 days old before proposing it. Every workflow here is reused
     # by other repositories, and a compromised or yanked action release is usually noticed
-    # within days; the delay keeps such a release out of our pins. Security updates ignore
-    # the cooldown and still arrive at once.
+    # within days; the delay keeps such a release out of our pins. All actions here are
+    # pinned by SHA, and GitHub raises no Dependabot alerts (so no security updates) for
+    # SHA-pinned actions: a security fix also arrives through this weekly update, after
+    # the cooldown.
     cooldown:
       default-days: 7
     # One PR for all action updates instead of one per action.
@@ -22,5 +24,9 @@ updates:
           - "*"
     commit-message:
       prefix: ci
-    # No `labels:` key: a custom label must already exist in the repository, otherwise it is
-    # not applied. Without the key Dependabot uses its default labels (dependencies, github_actions).
+    # The shared label scheme gives Dependabot PRs these two labels. A label that does not
+    # exist in the repository yet is skipped, and setting `labels` stops Dependabot from
+    # creating its default `dependencies` / `github_actions` labels.
+    labels:
+      - "type/deps"
+      - "prio/P3"
