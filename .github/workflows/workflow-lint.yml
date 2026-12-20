@@ -47,6 +47,10 @@ on:
         description: Also write zizmor's SARIF and upload it as the artifact `zizmor-sarif` (for code scanning in a public repository).
         type: boolean
         default: false
+    outputs:
+      sarif_uploaded:
+        description: "'true' when the zizmor-sarif artifact was uploaded."
+        value: ${{ jobs.lint.outputs.sarif_uploaded }}
 
 permissions: {}
 
@@ -57,6 +61,8 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read        # actions/checkout of the calling repository
+    outputs:
+      sarif_uploaded: ${{ steps.upload-sarif.outcome == 'success' }}
     env:
       ACTIONLINT_VERSION: 1.7.12
       ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8   # actionlint_1.7.12_linux_amd64.tar.gz
@@ -95,7 +101,7 @@ jobs:
           tar -xzf "$dl/zizmor.tar.gz" -C "$bin" zizmor
           tar -xzf "$dl/shellcheck.tar.gz" -C "$bin" --strip-components=1 "shellcheck-v${SHELLCHECK_VERSION}/shellcheck"
           echo "$bin" >> "$GITHUB_PATH"
-          "$bin/actionlint" -version | head -n 1
+          "$bin/actionlint" -version
           "$bin/zizmor" --version
           "$bin/shellcheck" --version | sed -n 2p
 
@@ -110,7 +116,8 @@ jobs:
             echo "using the repository's own actionlint config"
           else
             cfg="$RUNNER_TEMP/actionlint.yaml"
-            read -r -a labels <<<"${LABELS//,/ }"
+            # Split on spaces, commas and newlines; read never expands globs.
+            read -r -d '' -a labels <<<"${LABELS//,/ }" || true
             for label in "${labels[@]}"; do
               [[ $label =~ ^[A-Za-z0-9._-]+$ ]] || { echo "::error::bad runner label '$label'"; exit 1; }
             done
@@ -130,20 +137,27 @@ jobs:
           PATHSPECS: ${{ inputs.shellcheck_paths }}
         run: |
           set -euo pipefail
-          read -r -a specs <<<"$PATHSPECS"
+          read -r -d '' -a specs <<<"$PATHSPECS" || true
+          # Without pathspecs `git ls-files --` would list every file.
+          [ "${#specs[@]}" -gt 0 ] || { echo "::error::shellcheck_paths is blank"; exit 1; }
           mapfile -t files < <(git ls-files -- "${specs[@]}")
           [ "${#files[@]}" -gt 0 ] || { echo "::error::shellcheck_paths matched no tracked file: $PATHSPECS"; exit 1; }
           printf '%s\n' "${files[@]}"
           shellcheck "${files[@]}"
 
+      # Fails (and nothing is uploaded) when zizmor itself errors, e.g. on unparsable YAML.
       - name: zizmor SARIF
+        id: sarif
         if: ${{ !cancelled() && steps.install.outcome == 'success' && inputs.sarif }}
         run: |
+          set -euo pipefail
           zizmor --offline --no-progress --no-exit-codes --min-severity "$MIN_SEVERITY" \
             --format sarif . > "$RUNNER_TEMP/zizmor.sarif"
+          [ -s "$RUNNER_TEMP/zizmor.sarif" ] || { echo "::error::zizmor wrote an empty SARIF file"; exit 1; }
 
       - name: Upload SARIF artifact
-        if: ${{ !cancelled() && steps.install.outcome == 'success' && inputs.sarif }}
+        id: upload-sarif
+        if: ${{ !cancelled() && steps.sarif.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: zizmor-sarif
