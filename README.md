@@ -6,11 +6,11 @@ and the review prompt skeleton live here, so a fix lands everywhere at once.
 
 | Workflow | What it does | Trigger in callers |
 |---|---|---|
+| `workflow-lint.yml` | Static checks for the caller's workflows: [actionlint](https://github.com/rhysd/actionlint) (with shellcheck) and [zizmor](https://docs.zizmor.sh/) (security), pinned binaries, offline. | `pull_request` / `push` on `.github/**` |
 | `pr-agent.yml` | [pr-agent](https://github.com/The-PR-Agent/pr-agent) describe / review. Provider `opencode-go` (DeepSeek V4.1 Flash via OpenCode Go), `deepseek-api` (DeepSeek's own API) or `anthropic` (Claude Haiku 5.5 on API credit). | `pull_request` |
 | `claude-review.yml` | Claude Code review on the owner's Claude subscription, no shell, inline comments + one tracking comment. | `pull_request` |
 | `deepseek-review.yml` | The same review on a DeepSeek model, for when the Claude quota is used up. | `workflow_dispatch` only |
 | `bump-pr-agent.yml` | Weekly: proposes a PR when a new pr-agent image is released (provenance-verified). | this repo only |
-| `workflow-lint.yml` | Static checks for the caller's workflows: [actionlint](https://github.com/rhysd/actionlint) (with shellcheck) and [zizmor](https://docs.zizmor.sh/) (security), pinned binaries, offline. | `pull_request` / `push` on `.github/**` |
 
 ## Policy (defaults)
 
@@ -167,7 +167,7 @@ jobs:
 - Private repositories leave `sarif` off: they have no code scanning, so findings only
   fail the job. Public repositories can send them to code scanning: pass `sarif: true`
   and upload the `zizmor-sarif` artifact from a job of your own that alone holds
-  `security-events: write`. The called job never asks for it, because a called workflow
+  `security-events: write` (run it when the `sarif_uploaded` output is `'true'`). The called job never asks for it, because a called workflow
   cannot exceed what the caller grants. This repo's `workflow-lint-self.yml` is the
   example (`actions/download-artifact`, then `github/codeql-action/upload-sarif`, category `zizmor`).
 
