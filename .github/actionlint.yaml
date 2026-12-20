@@ -9,5 +9,6 @@ paths:
   .github/workflows/**/*.{yml,yaml}:
     ignore:
       # job.workflow_ref / job.workflow_sha are real job context properties for reusable
-      # workflows; actionlint 1.7.12 does not know them yet.
-      - 'property "workflow_(ref|sha)" is not defined in object type'
+      # workflows; actionlint 1.7.12 does not know them yet. The object type starting with
+      # `check_run_id` is the job context, so the same names on other contexts still fail.
+      - 'property "workflow_(ref|sha)" is not defined in object type \{check_run_id:'
