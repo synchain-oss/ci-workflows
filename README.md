@@ -10,6 +10,7 @@ and the review prompt skeleton live here, so a fix lands everywhere at once.
 | `claude-review.yml` | Claude Code review on the owner's Claude subscription, no shell, inline comments + one tracking comment. | `pull_request` |
 | `deepseek-review.yml` | The same review on a DeepSeek model, for when the Claude quota is used up. | `workflow_dispatch` only |
 | `bump-pr-agent.yml` | Weekly: proposes a PR when a new pr-agent image is released (provenance-verified). | this repo only |
+| `workflow-lint.yml` | Static checks for the caller's workflows: [actionlint](https://github.com/rhysd/actionlint) (with shellcheck) and [zizmor](https://docs.zizmor.sh/) (security), pinned binaries, offline. | `pull_request` / `push` on `.github/**` |
 
 ## Policy (defaults)
 
@@ -111,6 +112,69 @@ Notes for callers:
   body, e.g. a sign-off as its last line); `review_labels: false` stops /review from
   adding "Review effort" / "Possible security concern" labels.
 
+## Workflow lint
+
+`workflow-lint.yml` runs on the caller's checkout:
+
+- **actionlint** with shellcheck on every `run:` script. Self-hosted runner labels come from
+  the caller's `.github/actionlint.yaml` if it has one, otherwise from `self_hosted_labels`
+  (default `synchain-local`).
+- **zizmor** `--offline`, failing at `min_severity` (default `high`) and above. Lower it
+  step by step once a repo is clean. Exceptions go in the caller's `.github/zizmor.yml`,
+  one entry per finding, each with a comment saying why it is intended.
+- Optionally shellcheck on extra script files (`shellcheck_paths`, git pathspecs).
+
+actionlint, zizmor and shellcheck are release binaries pinned by version and sha256 inside
+the workflow, so callers with a "selected actions" policy need nothing beyond GitHub's own
+actions (`actions/checkout`, and `actions/upload-artifact` with `sarif: true`).
+
+`.github/workflows/workflow-lint.yml`
+
+```yaml
+name: workflow lint
+on:
+  pull_request:
+    paths: ['.github/**']
+  push:
+    branches: [main]
+    paths: ['.github/**']
+permissions: {}
+jobs:
+  workflow-lint:
+    permissions: { contents: read }
+    uses: Synchain-oss/ci-workflows/.github/workflows/workflow-lint.yml@v2
+    # with:
+    #   min_severity: high
+    #   self_hosted_labels: synchain-local
+    #   shellcheck_paths: 'scripts/*.sh'
+```
+
+- The check is `workflow-lint / lint`. With a `paths` filter it is not reported on PRs that
+  do not touch `.github/**`, so do not make it a required check as is: drop the filter
+  (the job takes well under a minute) or fold it into the repo's aggregate gate job.
+- zizmor's `unpinned-uses` reports `@v2` refs as high. A caller on `@v2` allows it in its
+  `.github/zizmor.yml` (the pattern is matched case-sensitively against the `uses:` line):
+
+  ```yaml
+  rules:
+    unpinned-uses:
+      config:
+        policies:
+          # Our own reusable workflows: tags v* are admin-only (ruleset); see Versioning.
+          Synchain-oss/ci-workflows/*: ref-pin
+  ```
+
+- Private repositories leave `sarif` off: they have no code scanning, so findings only
+  fail the job. Public repositories can send them to code scanning: pass `sarif: true`
+  and upload the `zizmor-sarif` artifact from a job of your own that alone holds
+  `security-events: write`. The called job never asks for it, because a called workflow
+  cannot exceed what the caller grants. This repo's `workflow-lint-self.yml` is the
+  example (`actions/download-artifact`, then `github/codeql-action/upload-sarif`, category `zizmor`).
+
+This repo runs it on itself through `workflow-lint-self.yml` (every PR and push to `main`,
+plus `node --check` on the skills' scripts); its exceptions are in `.github/zizmor.yml`
+and its runner labels in `.github/actionlint.yaml`.
+
 ## Local runner (private repos)
 
 The AI review jobs mostly wait on a model API, so on private repositories (where Actions
@@ -200,8 +264,8 @@ the commit. A caller pinned to a commit SHA sees that commit.
 Every third-party reference in this repo must be immutable, because a moved tag would
 reach every caller at once: `uses:` refs are `owner/repo@<40-hex commit SHA> # vX.Y.Z`
 (local `./` paths are fine), and container images are pinned by `@sha256:<digest>`.
-`pin-check.yml` runs `.github/scripts/check-pins.sh` on every PR touching `.github/**`
-and fails otherwise; a SHA pin without a trailing `# vX` comment only warns. It also
+`pin-check.yml` runs `.github/scripts/check-pins.sh` on every PR (and on pushes to `main`
+touching `.github/**`) and fails otherwise; a SHA pin without a trailing `# vX` comment only warns. It also
 runs the checker against `.github/pin-check-fixtures/` (bad refs must fail, good refs
 must pass), so removing the guard turns the check red. Run it locally with
 `bash .github/scripts/check-pins.sh`.
