@@ -140,10 +140,11 @@ jobs:
           read -r -d '' -a specs <<<"$PATHSPECS" || true
           # Without pathspecs `git ls-files --` would list every file.
           [ "${#specs[@]}" -gt 0 ] || { echo "::error::shellcheck_paths is blank"; exit 1; }
-          mapfile -t files < <(git ls-files -- "${specs[@]}")
+          # -z: without it git quotes and escapes non-ASCII paths.
+          mapfile -d '' -t files < <(git ls-files -z -- "${specs[@]}")
           [ "${#files[@]}" -gt 0 ] || { echo "::error::shellcheck_paths matched no tracked file: $PATHSPECS"; exit 1; }
           printf '%s\n' "${files[@]}"
-          shellcheck "${files[@]}"
+          shellcheck -- "${files[@]}"
 
       # Fails (and nothing is uploaded) when zizmor itself errors, e.g. on unparsable YAML.
       - name: zizmor SARIF

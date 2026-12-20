@@ -41,7 +41,7 @@ jobs:
         run: |
           set -euo pipefail
           node --version
-          mapfile -t files < <(git ls-files -- 'skills/*.mjs' 'skills/*.js' '.github/*.mjs' '.github/*.js')
+          mapfile -d '' -t files < <(git ls-files -z -- 'skills/*.mjs' 'skills/*.js' '.github/*.mjs' '.github/*.js')
           [ "${#files[@]}" -gt 0 ] || { echo "::error::no script found"; exit 1; }
           for f in "${files[@]}"; do
             echo "node --check $f"
