@@ -9,7 +9,7 @@ and the review prompt skeleton live here, so a fix lands everywhere at once.
 | `pr-agent.yml` | [pr-agent](https://github.com/The-PR-Agent/pr-agent) describe / review. Provider `opencode-go` (DeepSeek V4.1 Flash via OpenCode Go), `deepseek-api` (DeepSeek's own API) or `anthropic` (Claude Haiku 5.5 on API credit). | `pull_request` |
 | `claude-review.yml` | Claude Code review on the owner's Claude subscription, no shell, inline comments + one tracking comment. | `pull_request` |
 | `deepseek-review.yml` | The same review on a DeepSeek model, for when the Claude quota is used up. | `workflow_dispatch` only |
-| `bump-pr-agent.yml` | Weekly: proposes a PR when a new pr-agent image is released (provenance-verified). | this repo only |
+| `bump-pr-agent.yml` | Weekly: when a new pr-agent image is released and its provenance verifies, opens an issue naming the `pr-agent.yml` line to change (the maintainer opens the PR by hand); opens or updates a `bump-pr-agent failed` issue when a run fails. | this repo only |
 
 ## Policy (defaults)
 

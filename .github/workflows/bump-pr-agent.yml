@@ -2,12 +2,22 @@ name: bump pr-agent image
 
 # Weekly: if The-PR-Agent/pr-agent published a newer release, resolve the digest of
 # pragent/pr-agent:<version>-github_action, verify its build-provenance attestation, and
-# propose the one-line change to pr-agent.yml as a pull request.
-# Nothing changes for callers until a human merges the PR and moves the v2 tag.
+# open an issue that says exactly which line of pr-agent.yml to change. A maintainer then
+# edits that line and opens the PR by hand.
 #
-# Creating the PR needs "Allow GitHub Actions to create and approve pull requests"
-# (org + repo Actions settings). Without it, the branch is still pushed and an issue
-# with the compare link is opened instead.
+# This workflow never pushes a branch and never opens a PR: GITHUB_TOKEN has no
+# "workflows" permission, so a push that touches .github/workflows/* is always rejected,
+# and the maintainers decided not to add another credential for it.
+# Nothing changes for callers until a human merges that PR and moves the v2 tag.
+#
+# Issues it manages (each title is matched exactly, among open issues opened by
+# github-actions[bot] only; this is a public repository, so an issue anyone else opens with
+# the same title is ignored and cannot take the place of the workflow's own issue):
+# - "pr-agent <version> is out": opened once per version. If an open issue with that title
+#   exists already, the run leaves it alone (a weekly comment would only be noise).
+#   Closing it without bumping makes the next run open a new one.
+# - "bump-pr-agent failed": when any step fails, a comment with the run link is added to
+#   the open issue with that title, or the issue is opened if there is none.
 
 on:
   schedule:
@@ -25,14 +35,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      contents: write        # push the bump branch
-      pull-requests: write
-      issues: write
+      contents: read        # actions/checkout: read the current pin in pr-agent.yml
+      issues: write         # gh issue list / create / comment
     env:
       FILE: .github/workflows/pr-agent.yml
       GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}   # so gh works even when checkout failed
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        with:
+          persist-credentials: false   # nothing is pushed from this job
 
       - name: Find latest release and its image digest
         id: find
@@ -44,12 +57,21 @@ jobs:
           image_tag="${version}-github_action"
 
           token=$(curl -fsSL "https://auth.docker.io/token?service=registry.docker.io&scope=repository:pragent/pr-agent:pull" | jq -r .token)
-          digest=$(curl -fsSI \
+          headers="$RUNNER_TEMP/manifest-headers.txt"
+          code=$(curl -sS -I -o /dev/null -D "$headers" -w '%{http_code}' \
             -H "Authorization: Bearer $token" \
             -H "Accept: application/vnd.oci.image.index.v1+json" \
             -H "Accept: application/vnd.docker.distribution.manifest.list.v2+json" \
-            "https://registry-1.docker.io/v2/pragent/pr-agent/manifests/${image_tag}" \
-            | tr -d '\r' | awk -F': ' 'tolower($1) == "docker-content-digest" {print $2}')
+            "https://registry-1.docker.io/v2/pragent/pr-agent/manifests/${image_tag}")
+          if [ "$code" = "404" ]; then
+            # Upstream sometimes publishes the release before the image. That is not a failure:
+            # report nothing and look again next week.
+            echo "::notice::pragent/pr-agent:${image_tag} is not on Docker Hub yet (release ${tag}); checking again next run"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          [ "$code" = "200" ] || { echo "::error::manifest request for pragent/pr-agent:${image_tag} returned HTTP ${code}"; exit 1; }
+          digest=$(tr -d '\r' < "$headers" | awk -F': ' 'tolower($1) == "docker-content-digest" {print $2}')
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no digest for pragent/pr-agent:${image_tag}"; exit 1; }
 
           current=$(grep -oE 'PR_AGENT_IMAGE: pragent/pr-agent@sha256:[0-9a-f]{64} # [0-9.]+-github_action' "$FILE")
@@ -63,52 +85,112 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Verify provenance attestation
+        id: verify
         if: steps.find.outputs.changed == 'true'
         env:
           DIGEST: ${{ steps.find.outputs.digest }}
           TAG: ${{ steps.find.outputs.tag }}
         run: |
-          gh attestation verify "oci://index.docker.io/pragent/pr-agent@${DIGEST}" \
-            --repo The-PR-Agent/pr-agent \
-            --signer-workflow The-PR-Agent/pr-agent/.github/workflows/publish.yml \
-            --source-ref "refs/tags/${TAG}"
+          set -euo pipefail
+          cmd=(gh attestation verify "oci://index.docker.io/pragent/pr-agent@${DIGEST}"
+            --repo The-PR-Agent/pr-agent
+            --signer-workflow The-PR-Agent/pr-agent/.github/workflows/publish.yml
+            --source-ref "refs/tags/${TAG}")
+          # Without a TTY, gh prints nothing when the verification passes, so the run also asks
+          # for the verified signing certificate's source ref, commit, signer workflow and run,
+          # and the issue quotes them. A failed verification exits non-zero, fails this step
+          # (gh's error goes to the log), and then no "is out" issue is opened.
+          filter='.[] | .verificationResult.signature.certificate | {sourceRepositoryRef, sourceRepositoryDigest, buildSignerURI, runInvocationURI}'
+          "${cmd[@]}" --format json --jq "$filter" > "$RUNNER_TEMP/attestation.json"
+          { printf '$ %s\n' "${cmd[*]}"; jq . "$RUNNER_TEMP/attestation.json"; } | tee "$RUNNER_TEMP/attestation.txt"
 
-      - name: Propose the bump
+      - name: Open an issue for the new version
+        id: issue
         if: steps.find.outputs.changed == 'true'
         env:
           TAG: ${{ steps.find.outputs.tag }}
           VERSION: ${{ steps.find.outputs.version }}
           DIGEST: ${{ steps.find.outputs.digest }}
           CURRENT_VERSION: ${{ steps.find.outputs.current_version }}
-          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
-          branch="bump/pr-agent-${VERSION}"
-          if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
-            echo "branch $branch already exists; nothing to do"
+          # TAG, VERSION, DIGEST and CURRENT_VERSION were matched against strict regexes in
+          # the "find" step. Nothing else from outside reaches the issue text except gh's own
+          # output, which is quoted as an indented code block.
+          if [ "$VERSION" = "$CURRENT_VERSION" ]; then
+            # Same version, different digest: the image was rebuilt.
+            title="pr-agent ${VERSION} image changed (${DIGEST:7:12})"
+          else
+            title="pr-agent ${VERSION} is out"
+          fi
+
+          existing=$(gh issue list --state open --author "github-actions[bot]" --limit 200 --json number,title,author \
+            | jq -r --arg t "$title" '[.[] | select(.title == $t and .author.login == "app/github-actions")] | first | .number // empty')
+          if [ -n "$existing" ]; then
+            echo "issue #${existing} \"${title}\" is already open; nothing to do"
             exit 0
           fi
-          sed -i -E "s|^(\s*PR_AGENT_IMAGE: pragent/pr-agent@)sha256:[0-9a-f]{64} # [0-9.]+-github_action|\1${DIGEST} # ${VERSION}-github_action|" "$FILE"
-          git diff --exit-code --quiet "$FILE" && { echo "::error::sed did not change $FILE"; exit 1; }
 
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git switch -c "$branch"
-          git commit -s -am "pr-agent: bump image to ${VERSION}" -m "pragent/pr-agent:${VERSION}-github_action = ${DIGEST}; provenance verified against The-PR-Agent/pr-agent publish.yml @ refs/tags/${TAG}."
-          git push origin "$branch"
+          before=$(grep -m1 -oE 'PR_AGENT_IMAGE: pragent/pr-agent@sha256:[0-9a-f]{64} # [0-9.]+-github_action' "$FILE")
+          after="PR_AGENT_IMAGE: pragent/pr-agent@${DIGEST} # ${VERSION}-github_action"
+          evidence=$(head -n 40 "$RUNNER_TEMP/attestation.txt" | sed 's/^/    /')
 
-          body=$(cat <<EOF
-          pragent/pr-agent \`${CURRENT_VERSION}\` -> \`${VERSION}\`
+          body_file="$RUNNER_TEMP/issue-body.md"
+          cat > "$body_file" <<EOF
+          pragent/pr-agent \`${CURRENT_VERSION}\` -> \`${VERSION}\`. The image's build provenance was verified by the weekly workflow, so only the pin in \`pr-agent.yml\` is left to change.
 
-          - New digest: \`${DIGEST}\` (\`${VERSION}-github_action\`), build provenance verified: The-PR-Agent/pr-agent \`publish.yml\` @ \`refs/tags/${TAG}\`.
+          ## New release
+
           - Release notes: https://github.com/The-PR-Agent/pr-agent/releases/tag/${TAG}
-          - Config changes: https://github.com/The-PR-Agent/pr-agent/compare/v${CURRENT_VERSION}...${TAG} (check \`pr_agent/settings/configuration.toml\`, \`github_action_runner.py\`, the litellm pin)
+          - Changes since the pinned version: https://github.com/The-PR-Agent/pr-agent/compare/v${CURRENT_VERSION}...${TAG} (check \`pr_agent/settings/configuration.toml\`, \`github_action_runner.py\`, the litellm pin)
+          - Image: \`pragent/pr-agent:${VERSION}-github_action\` = \`${DIGEST}\`
 
-          Before merging, check that every key set in \`pr-agent.yml\` still exists with the same meaning, especially \`fallback_models\`, \`ai_timeout\`, \`retry_same_model_on_timeout\`, \`max_output_tokens\`, the adaptive-thinking keys and the default model list. After merging, move the \`v2\` tag.
+          ## Provenance check (passed)
+
+          Run: ${RUN_URL}
+
+          The command below can be re-run locally; it exits 0 and prints nothing when the check passes. The run also recorded the signing certificate of the verified attestation:
+
+          ${evidence}
+
+          ## Change to make
+
+          In \`.github/workflows/pr-agent.yml\`, the \`PR_AGENT_IMAGE\` line of the \`env:\` block (keep its indentation):
+
+          \`\`\`diff
+          -${before}
+          +${after}
+          \`\`\`
+
+          Before merging, check that every key set in \`pr-agent.yml\` still exists with the same meaning, especially \`fallback_models\`, \`ai_timeout\`, \`retry_same_model_on_timeout\`, \`max_output_tokens\`, the adaptive-thinking keys and the default model list.
+
+          After merging, move the \`v2\` tag (see "Versioning" in the README); callers only get the new image then.
           EOF
-          )
-          if ! gh pr create --base main --head "$branch" --title "pr-agent: bump image to ${VERSION}" --body "$body"; then
-            echo "::warning::could not open a PR (Actions may not create PRs here); opening an issue instead"
-            gh issue create --title "pr-agent ${VERSION} is out: bump branch ready" \
-              --body "$body"$'\n\n'"Open the PR: https://github.com/${REPO}/compare/main...${branch}"
+          gh issue create --title "$title" --body-file "$body_file"
+
+      # Runs when any step above failed (not when the run is cancelled, e.g. by the job timeout).
+      - name: Report a failed run
+        if: failure()
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          OUTCOMES: "checkout=${{ steps.checkout.outcome }} find=${{ steps.find.outcome }} verify=${{ steps.verify.outcome }} issue=${{ steps.issue.outcome }}"
+        run: |
+          set -euo pipefail
+          title="bump-pr-agent failed"
+          body_file="$RUNNER_TEMP/failure-body.md"
+          cat > "$body_file" <<EOF
+          The weekly \`bump pr-agent image\` run failed: ${RUN_URL}
+
+          Step outcomes: ${OUTCOMES}
+
+          Nothing was changed. Fix the cause and re-run the workflow (\`workflow_dispatch\`); close this issue when it is resolved.
+          EOF
+
+          existing=$(gh issue list --state open --author "github-actions[bot]" --limit 200 --json number,title,author \
+            | jq -r --arg t "$title" '[.[] | select(.title == $t and .author.login == "app/github-actions")] | first | .number // empty')
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body-file "$body_file"
+          else
+            gh issue create --title "$title" --body-file "$body_file"
           fi
