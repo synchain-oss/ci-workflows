@@ -269,6 +269,12 @@ the commit. A caller pinned to a commit SHA sees that commit.
 Issues and PRs share an organization-wide label standard. See the [label rules and migration guide](labels/README.md) for repository profiles and synchronization.
 This repository uses the `tool` profile; its own vocabulary is [`.github/labels.json`](.github/labels.json).
 
+## Agent rules
+
+[`agents/`](agents/README.md) has templates for a repository's `AGENTS.md` and `CLAUDE.md`: the rules
+all repositories share (branches first), and blanks for what differs. Copying them is manual; a
+change here does not reach the repositories by itself.
+
 ## Pinning rule
 
 Every third-party reference in this repo must be immutable, because a moved tag would
