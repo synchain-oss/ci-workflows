@@ -109,8 +109,10 @@ Notes for callers:
 - `extra_prompt` is the last part of the claude-review / deepseek-review prompt, so a
   repo can end it with its untrusted-data declaration.
 - pr-agent `describe: false` never rewrites the PR body (for repos whose rules fix the
-  body, e.g. a sign-off as its last line); `review_labels: false` stops /review from
-  adding "Review effort" / "Possible security concern" labels.
+  body, e.g. a sign-off as its last line).
+- pr-agent adds no "Review effort x/5" / "Possible security concern" labels unless the
+  caller sets `review_labels: true`. Up to `v2.1.0` (and in `v1`) the default was `true`,
+  so a caller pinned to one of those versions needs an explicit `review_labels: false`.
 
 ## Workflow lint
 
@@ -247,8 +249,10 @@ git tag -f -a v2 -m v2 <commit> && git push -f origin v2
 ```
 
 `v2` added the local runner (`runner`, `fallback`, `local_label`, `runner_status_token`) and
-the `route` job. Everything else is unchanged, so moving a caller from `@v1` to `@v2` needs no
-other edit; the caller gains one `route` check, which shows as skipped unless it opts in.
+the `route` job. After `v2.1.0` the default of pr-agent's `review_labels` changed from `true` to
+`false`. Everything else is unchanged, so moving a caller from `@v1` to `@v2` needs no other edit
+(unless it wants those labels: set `review_labels: true`); the caller gains one `route` check,
+which shows as skipped unless it opts in.
 `v1` stays at `v1.3.4` and receives no further changes.
 
 Tags `v*` can only be created, moved or deleted by organization admins (ruleset).
