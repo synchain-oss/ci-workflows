@@ -4,15 +4,16 @@ import { isHighImpact } from "./high-impact.mjs";
 import { DEFAULT_MODEL, buildRequest, guidanceFrom, parseAnswer } from "./prompt.mjs";
 import { EXCLUSIVE, EXTERNAL, GROUPS, NEEDS_TRIAGE, decideByRules, groupOf, vocabularyNames } from "./rules.mjs";
 
-/** Without `callModel` only the rules decide. `callModel(request)` resolves to the API response. */
-export async function classify({ issue, vocabulary, templates = [], callModel, guidance, model = DEFAULT_MODEL }) {
+/** Without `callModel` only the rules decide. `callModel(request)` resolves to the API response. `thinking`: see buildRequest. */
+export async function classify({ issue, vocabulary, templates = [], callModel, guidance, model = DEFAULT_MODEL,
+  thinking }) {
   const rules = decideByRules({ issue, vocabulary, templates });
   const byRule = rules.labels.map(({ name }) => name).filter((name) => name !== NEEDS_TRIAGE); // step two decides that one
   if (byRule.some(isHighImpact)) return { needsHuman: true };
 
   let answer = { labels: [], unsure: [], high: false, error: "no-model" };
   if (callModel) {
-    const request = buildRequest({ issue, vocabulary, model,
+    const request = buildRequest({ issue, vocabulary, model, thinking,
       guidance: guidance ?? guidanceFrom(readFileSync(new URL("../README.md", import.meta.url), "utf8")) });
     try {
       answer = parseAnswer(await callModel(request), vocabulary);

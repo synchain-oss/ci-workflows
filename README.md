@@ -223,6 +223,9 @@ jobs:
   is `status/needs-triage`, or its own when it collided with someone else's.
 - Issue titles and bodies are sent to the model as data, comments are not. The model has no tools,
   the job that calls it has a read-only token, and the job that writes has no model key.
+- **Measuring**: [`evaluate.mjs`](labels/triage/evaluate.mjs) compares suggestions with known labels offline
+  (accuracy with its lower 95% bound, missed high-impact labels, token use and cost under a cap). Test
+  issues from private repositories stay out of this repository.
 
 ## Local runner (private repos)
 

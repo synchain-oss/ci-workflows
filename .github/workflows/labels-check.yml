@@ -31,4 +31,4 @@ jobs:
       - name: Test label synchronization
         run: node labels/test/run.mjs
       - name: Test issue triage
-        run: node --test labels/test/triage.test.mjs
+        run: node --test labels/test/triage.test.mjs labels/test/evaluate.test.mjs
