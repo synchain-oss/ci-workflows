@@ -6,6 +6,6 @@
   same branch by pull request. After a clean review, with every comment handled, it may be merged
   there, also by an AI agent.
 - Only the maintainer merges into `dev` and `prod`, creates tags and changes repository settings.
-- Pull requests from forks go to `dev` and can use any branch name except those of long-lived
-  branches such as `dev` and `prod`.
+- Pull requests from forks go to `dev`. Use any branch name except `dev`, `stage`, `staging`,
+  `prod`, `main`, `master` or anything that starts with `feature/`.
 - Sign off every commit with `git commit -s`.
