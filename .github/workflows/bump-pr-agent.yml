@@ -18,6 +18,8 @@ name: bump pr-agent image
 #   Closing it without bumping makes the next run open a new one.
 # - "bump-pr-agent failed": when any step fails, a comment with the run link is added to
 #   the open issue with that title, or the issue is opened if there is none.
+# New issues get labels from .github/labels.json. gh refuses to open an issue with a label that
+# does not exist in the repository, so change the names here when a label is renamed.
 
 on:
   schedule:
@@ -167,7 +169,7 @@ jobs:
 
           After merging, move the \`v2\` tag (see "Versioning" in the README); callers only get the new image then.
           EOF
-          gh issue create --title "$title" --body-file "$body_file"
+          gh issue create --title "$title" --body-file "$body_file" --label type/deps --label prio/P3
 
       # Runs when any step above failed (not when the run is cancelled, e.g. by the job timeout).
       - name: Report a failed run
@@ -192,5 +194,6 @@ jobs:
           if [ -n "$existing" ]; then
             gh issue comment "$existing" --body-file "$body_file"
           else
-            gh issue create --title "$title" --body-file "$body_file"
+            gh issue create --title "$title" --body-file "$body_file" \
+              --label type/bug --label prio/P2 --label area/ci
           fi
