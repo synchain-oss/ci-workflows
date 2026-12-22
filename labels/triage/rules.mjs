@@ -1,5 +1,5 @@
 // Fixed rules: no network, no model. Issue texts are data; they are only matched, never run.
-import { isHighImpact, isOffLimits } from "./high-impact.mjs";
+import { HIGH_IMPACT, isHighImpact, isOffLimits } from "./high-impact.mjs";
 
 export const GROUPS = Object.freeze(["type", "prio", "status", "source", "area", "platform", "format", "flag"]);
 export const EXCLUSIVE = Object.freeze(["type", "prio", "status"]);
@@ -110,7 +110,8 @@ export function decideByRules({ issue, vocabulary, templates = [] }) {
   const labels = [];
   const unsure = [];
   const add = (name, by) => {
-    const known = name && registered(name);
+    // High-impact names count even when labels.json lacks them: they are never written, they ask for a person.
+    const known = name && (registered(name) ?? HIGH_IMPACT.find((high) => sameLabel(high, name)));
     if (known && !isOffLimits(known) && !labels.some((label) => label.name === known)) labels.push({ name: known, by });
   };
 

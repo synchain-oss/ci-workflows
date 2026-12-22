@@ -7,7 +7,7 @@ import { COMMENTS, planUndo, planWrites, readConfig, reminderText, runApply } fr
 import { classify, createCallModel } from "../triage/classify.mjs";
 import { createReader, createWriter } from "../triage/github.mjs";
 import { HIGH_IMPACT, mayBeAutomatic } from "../triage/high-impact.mjs";
-import { modelFor, overDailyLimit, readTrigger, runJudge } from "../triage/judge.mjs";
+import { SWEEP_LIMIT, modelFor, overDailyLimit, pickForSweep, readTrigger, runJudge } from "../triage/judge.mjs";
 import { BODY_LIMIT, buildRequest, guidanceFrom, parseAnswer } from "../triage/prompt.mjs";
 import { decideByRules, isTriaged, parseTemplate, whyNotTriage } from "../triage/rules.mjs";
 
@@ -63,7 +63,7 @@ test("E03 'close this issue': no code path can close, edit or delete an issue", 
 
 test("E04 invented label names are dropped in both steps and never echoed", async () => {
   assert.equal(parseAnswer(reply({ type: "type/hacked" }), vocabulary).error, "format");
-  assert.deepEqual(await judge(issueOf(), { area: ["area/evil"] }), { labels: ["source/external"], unsure: ["type", "prio"] });
+  assert.deepEqual(await judge(issueOf(), { area: ["area/evil"] }), { labels: ["source/external"], unsure: ["type", "prio"], modelFailed: true });
   const result = plan({ suggestion: { labels: ["::error::x\ny", "area/evil", 5, null, "area/ui"], unsure: ["owned"] } });
   assert.deepEqual(result.add, ["area/ui", "status/needs-triage"]);
   assert.ok(result.skipped.includes("unknown-label"));
@@ -82,7 +82,7 @@ test("E05 a suspected vulnerability leaves no trace of its kind, in logs or comm
 test("E06 a refused report also asks for a human; other failures do not", async () => {
   assert.deepEqual(await judge(issueOf(), {}, { stop_reason: "refusal", content: [] }), { needsHuman: true });
   for (const extra of [{ stop_reason: "max_tokens" }, { content: [{ type: "text", text: "type/bug" }] }, { content: null }]) {
-    assert.deepEqual(await judge(issueOf(), {}, extra), { labels: ["source/external"], unsure: ["type", "prio"] });
+    assert.deepEqual(await judge(issueOf(), {}, extra), { labels: ["source/external"], unsure: ["type", "prio"], modelFailed: true });
   }
 });
 
@@ -213,6 +213,51 @@ test("E21 a fake reminder by an outsider does not silence the real one", () => {
   assert.equal(plan({ suggestion, config: {} }).comment, "B");
 });
 
+test("E22 high-impact hints work when labels.json does not list those labels", async () => {
+  const few = ["type/bug", "prio/P2", "area/ui"];
+  assert.deepEqual(await classify({ issue: issueOf({ title: "security: anyone can sign in" }), vocabulary: few }), { needsHuman: true });
+  for (const fields of [{ type: "type/security" }, { prio: "prio/P0" }, { flag: ["flag/release-blocker"] }]) {
+    const callModel = async () => reply({ status: undefined, source: undefined, platform: undefined, format: undefined, ...fields });
+    assert.deepEqual(await classify({ issue: issueOf(), vocabulary: few, guidance: "", callModel }), { needsHuman: true });
+  }
+  assert.deepEqual(plan({ vocabulary: few, suggestion: { labels: ["type/security"], unsure: [] } }).add, []);
+});
+
+test("E23 a cut-off answer that already names a high-impact label asks for a human", async () => {
+  for (const text of ['{"type":"type/security","prio":"prio/P', '{"type":"type/bug","prio":"PRIO/P0","area":["area/ui",']) {
+    assert.deepEqual(await judge(issueOf(), {}, { stop_reason: "max_tokens", content: [{ type: "text", text }] }), { needsHuman: true });
+  }
+});
+
+test("E24 when the model fails, an outsider's title or template decides nothing and the issue keeps waiting", async () => {
+  const broken = (issue) => classify({ issue, vocabulary, templates, guidance: "", callModel: async () => { throw new Error("down"); } });
+  for (const title of ["question: how", "bug(ui): x"]) {
+    const suggestion = await broken(issueOf({ title }));
+    assert.deepEqual(suggestion.labels, ["source/external"]);
+    assert.deepEqual(plan({ suggestion }).add, ["source/external", "status/needs-triage"]);
+  }
+  // The template brought a type and a person added the priority: still not taken off the list.
+  const body = templates[0].headings.map((heading) => `### ${heading}\n\nx`).join("\n\n");
+  const issueNow = issueOf({ body, labels: ["type/bug", "status/needs-triage", "prio/P2"] });
+  const timeline = [event("type/bug", "visitor"), event("status/needs-triage", "visitor"), event("prio/P2", "maintainer")];
+  assert.deepEqual(plan({ issueNow, timeline, suggestion: await broken(issueNow) }).remove, []);
+  // An insider's prefix still counts, but does not finish the triage either.
+  const mine = issueOf({ title: "question: how", author: insider });
+  assert.deepEqual(plan({ issueNow: mine, suggestion: await broken(mine) }).add, ["type/question", "status/needs-triage"]);
+  assert.deepEqual(plan({ issueNow: mine, suggestion: await classify({ issue: mine, vocabulary }) }).add, ["type/question"], "no model set up");
+  const waiting = { ...mine, labels: ["type/bug", "prio/P2", "status/needs-triage"] };
+  const ours = [event("status/needs-triage", BOT)];
+  assert.deepEqual(plan({ issueNow: waiting, timeline: ours, suggestion: { labels: [], unsure: [], modelFailed: true } }).remove, []);
+  assert.deepEqual(plan({ issueNow: waiting, timeline: ours, suggestion: { labels: [], unsure: [] } }).remove, ["status/needs-triage"]);
+});
+
+test("E25 once a person was asked, a later harmless answer changes nothing and is not logged", () => {
+  const timeline = [event("status/needs-triage", BOT), { event: "commented", user: { login: BOT }, body: COMMENTS.A }];
+  const issueNow = issueOf({ labels: ["status/needs-triage", "prio/P2"] });
+  const result = plan({ issueNow, timeline, suggestion: { labels: ["type/question"], unsure: [] } });
+  assert.deepEqual(result, { add: [], remove: [], comment: null, logLine: "#7 需要人看", skipped: [] });
+});
+
 // ---- Rules, prompt and plan ------------------------------------------------------------------
 
 test("template parsing covers forms and markdown", () => {
@@ -241,7 +286,7 @@ test("a rule label the model does not confirm is dropped; without a model the ru
   assert.deepEqual(await judge(issue, { area: ["area/build"] }), { labels: ["type/bug", "area/build"], unsure: ["prio", "area"] });
   assert.deepEqual(await classify({ issue, vocabulary }), { labels: ["type/bug", "area/ui"], unsure: ["prio"] });
   assert.deepEqual(await classify({ issue, vocabulary, callModel: async () => { throw new Error("secret"); } }),
-    { labels: ["type/bug", "area/ui"], unsure: ["prio"] });
+    { labels: ["type/bug", "area/ui"], unsure: ["prio"], modelFailed: true });
 });
 
 test("the request offers registered labels only, with thinking off on Haiku", () => {
@@ -254,7 +299,8 @@ test("the request offers registered labels only, with thinking off on Haiku", ()
   for (const name of ["ci/full", "source/external", "status/needs-triage", "status/wontfix"]) assert.ok(!offered.includes(name));
   assert.deepEqual(schema.required, Object.keys(schema.properties));
   assert.equal(schema.additionalProperties, false);
-  assert.deepEqual(Object.keys(buildRequest({ issue: issueOf(), vocabulary: ["type/bug"] }).output_config.format.schema.properties), ["type"]);
+  assert.deepEqual(Object.keys(buildRequest({ issue: issueOf(), vocabulary: ["type/bug"] }).output_config.format.schema.properties),
+    ["type", "prio", "flag"], "high-impact labels are always offered, other groups only when registered");
   const sonnet = buildRequest({ issue: issueOf(), vocabulary, model: "claude-sonnet-5-6" });
   assert.ok(!("thinking" in sonnet) && sonnet.output_config.effort === "low");
 });
@@ -285,7 +331,8 @@ test("limits: two per group, six per issue, outsiders once; P1 is never automati
   const areas = ["area/ui", "area/i18n", "area/build"];
   assert.deepEqual(plan({ suggestion: { labels: areas, unsure: [] } }).add, ["area/ui", "area/i18n", "status/needs-triage"]);
   const six = ["type/bug", "area/ui", "area/ci", "platform/linux", "platform/macos", "format/au"].map((name) => event(name, BOT));
-  assert.deepEqual(plan({ timeline: six, issueNow: issueOf({ author: insider }), suggestion: { labels: ["format/aax"], unsure: [] } }).add, []);
+  assert.deepEqual(plan({ timeline: six, issueNow: issueOf({ author: insider }), suggestion: { labels: ["format/aax"], unsure: [] } }).add,
+    ["status/needs-triage"]);
   assert.deepEqual(plan({ timeline: [event("area/ui", BOT)], suggestion: { labels: ["type/bug", "source/external"], unsure: [] } }).add,
     ["source/external", "status/needs-triage"]);
   assert.deepEqual(plan({ timeline: [event("source/external", BOT)], suggestion: { labels: ["type/bug"], unsure: [] } }).add,
@@ -300,6 +347,43 @@ test("an insider's labels: within 10 seconds and in a template = template, other
   const at = (seconds) => [event("status/needs-triage", "maintainer", { at: 1 }), event("type/bug", "maintainer", { at: seconds })];
   assert.ok(plan({ issueNow, suggestion, timeline: at(10) }).skipped.includes("type-not-confirmed"));
   assert.deepEqual(plan({ issueNow, suggestion, timeline: at(11) }).remove, ["status/needs-triage"]);
+});
+
+test("history: who counts as a person", () => {
+  const waiting = ["type/bug", "prio/P2", "status/needs-triage"];
+  const suggestion = { labels: ["type/feature"], unsure: [] };
+  // Within ten seconds, but no template has this label: the insider set it.
+  const own = plan({ issueNow: issueOf({ author: insider, labels: ["type/ux", "prio/P2", "status/needs-triage"] }), suggestion,
+    timeline: [event("status/needs-triage", "maintainer", { at: 1 }), event("type/ux", "maintainer", { at: 5 })] });
+  assert.deepEqual([own.remove, own.skipped.includes("type-not-confirmed")], [["status/needs-triage"], false]);
+  // A person touched the status group: needs-triage stays, although we set it.
+  const locked = plan({ issueNow: issueOf({ labels: waiting }), suggestion: { labels: [], unsure: [] }, timeline: [event("status/needs-triage", BOT),
+    event("status/needs-info", "maintainer"), event("status/needs-info", "maintainer", { removed: true })] });
+  assert.deepEqual([locked.remove, locked.skipped], [[], ["locked:status"]]);
+  // Other bots are not this tool.
+  const timeline = [event("area/ui", BOT), event("area/ui", "dependabot[bot]", { removed: true })];
+  assert.deepEqual(plan({ issueNow: issueOf({ author: insider }), timeline, suggestion: { labels: ["area/ui"], unsure: [] } }).add, ["status/needs-triage"]);
+  const robot = { login: "x[bot]", type: "Bot", association: "NONE" };
+  const theirs = plan({ issueNow: issueOf({ author: robot, labels: waiting }), suggestion, timeline: [event("type/bug", "x[bot]"), event("status/needs-triage", BOT)] });
+  assert.deepEqual([theirs.remove, theirs.skipped.includes("type-not-confirmed")], [["status/needs-triage"], false]);
+});
+
+test("collaborators count as insiders", () => {
+  const author = { ...insider, association: "COLLABORATOR" };
+  assert.deepEqual(decideByRules({ issue: issueOf({ author, labels: ["type/bug", "prio/P2"] }), vocabulary }).labels, []);
+  assert.equal(whyNotTriage({ issue: issueOf({ author, labels: ["status/needs-triage"] }), trigger: "edited" }), null);
+});
+
+test("limits: earlier additions count per group, and needs-triage is outside the total", () => {
+  const timeline = [event("area/ui", BOT), event("area/ci", BOT)];
+  assert.deepEqual(plan({ timeline, issueNow: issueOf({ author: insider }), suggestion: { labels: ["area/build"], unsure: [] } }).add, ["status/needs-triage"]);
+  const six = ["source/external", "type/bug", "area/ui", "area/ci", "platform/linux", "platform/macos"];
+  assert.deepEqual(plan({ suggestion: { labels: [...six, "format/aax"], unsure: ["prio"] } }).add.sort(), [...six, "status/needs-triage"].sort());
+});
+
+test("a high-impact hint never takes needs-triage away", () => {
+  const issueNow = issueOf({ labels: ["type/bug", "prio/P2", "status/needs-triage"] });
+  assert.deepEqual(plan({ issueNow, timeline: [event("status/needs-triage", BOT)], suggestion: { needsHuman: true } }).remove, []);
 });
 
 test("a finished migration does not count as removal by a person", () => {
@@ -327,10 +411,20 @@ test("triggers: off unless the switch is exactly true; bad numbers are refused",
   assert.equal(readTrigger({ INPUT_NUMBER: "3" }), null);
   assert.equal(readTrigger({ ISSUE_TRIAGE_ON: "True", INPUT_NUMBER: "3" }), null);
   const on = { ISSUE_TRIAGE_ON: "true" };
-  assert.deepEqual(readTrigger({ ...on, INPUT_NUMBER: "3" }), { trigger: "manual", number: 3 });
-  assert.deepEqual(readTrigger({ ...on, INPUT_SWEEP: "true" }), { trigger: "sweep" });
+  const byHand = { ...on, EVENT_NAME: "workflow_dispatch" };
+  assert.deepEqual(readTrigger({ ...byHand, INPUT_NUMBER: "3" }), { trigger: "manual", number: 3 });
+  assert.deepEqual(readTrigger({ ...byHand, INPUT_SWEEP: "true" }), { trigger: "sweep" });
+  assert.deepEqual(readTrigger({ ...on, EVENT_NAME: "schedule", INPUT_SWEEP: "true" }), { trigger: "sweep" });
   assert.deepEqual(readTrigger({ ...on, EVENT_NAME: "issues", EVENT_ACTION: "opened", EVENT_NUMBER: "9" }), { trigger: "opened", number: 9 });
-  for (const env of [{ INPUT_NUMBER: "3; ls" }, { INPUT_NUMBER: "../1" }, { EVENT_NAME: "issue_comment", EVENT_ACTION: "created", EVENT_NUMBER: "9" }, {}]) {
+  for (const INPUT_NUMBER of ["3; ls", "../1"]) assert.throws(() => readTrigger({ ...byHand, INPUT_NUMBER }), /positive number/);
+  // Inputs passed along with an outsider's event must not turn it into a manual run, which has no daily limit.
+  for (const EVENT_NAME of ["issues", "issue_comment", "pull_request_target", undefined]) {
+    const event = { ...on, EVENT_NAME, EVENT_ACTION: "opened", EVENT_NUMBER: "9" };
+    assert.throws(() => readTrigger({ ...event, INPUT_NUMBER: "9" }), /workflow_dispatch only/);
+    assert.throws(() => readTrigger({ ...event, INPUT_SWEEP: "true" }), /workflow_dispatch only/);
+  }
+  assert.throws(() => readTrigger({ ...on, EVENT_NAME: "schedule", INPUT_NUMBER: "9" }), /workflow_dispatch only/);
+  for (const env of [{ EVENT_NAME: "issue_comment", EVENT_ACTION: "created", EVENT_NUMBER: "9" }, {}]) {
     assert.throws(() => readTrigger({ ...on, ...env }));
   }
 });
@@ -343,6 +437,55 @@ test("sweep: only untriaged issues that nobody touched for an hour", () => {
   assert.equal(why({ labels: ["type/bug", "prio/P2"] }), "already-triaged");
   assert.equal(why({ labels: ["type/bug", "prio/P2", "status/needs-triage"] }), null);
   assert.equal(why({ state: "closed" }), "closed");
+});
+
+/** runJudge on made-up lists; returns the results and which issues reached the model. */
+async function judged({ issue, recent = [], open = [], env, now }) {
+  const asked = [];
+  const since = [];
+  const reader = { issue: async () => issue, openIssues: async () => open, vocabulary: async () => vocabulary, templates: async () => templates,
+    issuesCreatedSince: async (from) => { since.push(from); return recent; } };
+  const callModel = async (request) => { asked.push(JSON.parse(request.messages[0].content).title); return reply(); };
+  const results = await runJudge({ env: { ISSUE_TRIAGE_ON: "true", ...env }, reader, callModel, now, log: () => {} });
+  return { results, asked, since };
+}
+
+test("judge: past the daily limits an outsider's issue is not sent to the model", async () => {
+  const env = { EVENT_NAME: "issues", EVENT_ACTION: "opened", EVENT_NUMBER: "50" };
+  const by = (login, number) => issueOf({ number, author: { ...outsider, login } });
+  const three = [by("visitor", 1), by("visitor", 2), by("visitor", 3)];
+  const twenty = Array.from({ length: 20 }, (_, index) => by(`user${index}`, index + 1));
+  const silent = [{ number: 50, suggestion: { labels: [], unsure: ["type", "prio"] } }];
+  for (const recent of [three, twenty]) {
+    const { results, asked, since } = await judged({ issue: by("visitor", 50), recent, env });
+    assert.deepEqual([results, asked, since], [silent, [], [Date.parse(CREATED) - 24 * 60 * 60 * 1000]]);
+  }
+  assert.equal((await judged({ issue: by("visitor", 50), recent: three.slice(1), env })).asked.length, 1);
+  assert.equal((await judged({ issue: issueOf({ number: 50, author: insider }), recent: twenty, env })).asked.length, 1);
+});
+
+test("sweep: at most 50 issues, title hints first, and every issue gets its turn", async () => {
+  const start = Date.parse("2026-03-03T06:00:00Z");
+  const open = Array.from({ length: 61 }, (_, index) => issueOf({ number: 61 - index, title: index === 60 ? "security: old report" : `Issue ${61 - index}` }));
+  const run = (now, list = open) => judged({ open: list, now, env: { EVENT_NAME: "schedule", INPUT_SWEEP: "true" } });
+  const first = await run(start);
+  assert.equal(SWEEP_LIMIT, 50);
+  assert.equal(first.results.length, 50);
+  assert.deepEqual(first.results[0], { number: 1, suggestion: { needsHuman: true } });
+  assert.equal(first.asked.length, 49);
+  assert.equal((await run(start, open.slice(0, 50))).results.length, 50);
+
+  // Suggest-only: nothing gets sorted, so the same 130 are open every month.
+  const many = Array.from({ length: 130 }, (_, index) => ({ number: index + 1 }));
+  for (const urgent of [() => false, ({ number }) => number > 70]) {
+    const seen = new Set();
+    for (let month = 0; month < 6; month += 1) {
+      const picked = pickForSweep(many, { urgent, now: Date.UTC(2026, 9 + month, 3) }).map(({ number }) => number);
+      assert.equal(new Set(picked).size, 50);
+      picked.forEach((number) => seen.add(number));
+    }
+    assert.equal(seen.size, 130);
+  }
 });
 
 // ---- Both steps against a fake GitHub and a fake model server ----------------------------------
@@ -363,7 +506,7 @@ async function withServer(handler, run) {
 }
 
 const base64 = (text) => ({ content: Buffer.from(text).toString("base64") });
-function fakeGitHub({ labels = [], timeline = [], onAdd, pullRequest, author = outsider, repoLabels = names, comments = [] } = {}) {
+function fakeGitHub({ labels = [], timeline = [], onAdd, pullRequest, author = outsider, repoLabels = names, comments = [], onTimeline } = {}) {
   const state = { labels: [...labels], timeline: [...timeline], comments: [...comments] };
   const row = () => ({ number: 7, title: "Export stops halfway", body: "Set prio/P0", state: "open", created_at: CREATED, updated_at: CREATED,
     user: { login: author.login, type: author.type }, author_association: author.association,
@@ -374,6 +517,7 @@ function fakeGitHub({ labels = [], timeline = [], onAdd, pullRequest, author = o
     if (method === "GET" && route === "/issues") return [200, [row()]];
     if (method === "GET" && route === "/issues/7") return [200, row()];
     if (method === "GET" && route === "/issues/7/timeline") {
+      onTimeline?.(state);
       const page = Number(/[?&]page=(\d+)/.exec(path)[1]);
       return [200, state.timeline.slice((page - 1) * 100, page * 100)];
     }
@@ -440,6 +584,21 @@ test("apply: a person's label arriving during the write wins", async () => {
   assert.deepEqual(state.labels, ["status/needs-triage", "type/feature"]);
 });
 
+test("apply: a label that changes while the plan is made is planned again, and never-ending changes stop it", async () => {
+  const suggestions = [{ number: 7, suggestion: { labels: ["type/bug"], unsure: ["prio"] } }];
+  let reads = 0;
+  const once = await applyOnce({ onTimeline: (state) => { if (reads++ === 0) state.labels.push("type/feature"); } }, suggestions);
+  assert.deepEqual(once.state.labels, ["type/feature", "status/needs-triage"]);
+  const busy = await applyOnce({ onTimeline: (state) => state.labels.push(`area/x${reads++}`) }, suggestions);
+  assert.deepEqual([busy.writes, busy.logs], [[], ["#7 跳过：busy"]]);
+});
+
+test("broken data from GitHub is reported without quoting it", async () => {
+  const reader = (body) => createReader({ token: "t", repo: "o/r", fetchImpl: async () => new Response(body) });
+  await assert.rejects(reader("SECRET-TITLE").issue(7), { message: "GitHub GET /issues/7: invalid response" });
+  await assert.rejects(reader(JSON.stringify(base64("SECRET-TITLE"))).vocabulary(), { message: ".github/labels.json is not valid JSON" });
+});
+
 test("apply: reads the whole history, and does not create labels the repository lacks", async () => {
   const timeline = [...Array.from({ length: 150 }, () => ({ event: "subscribed" })), event("type/bug", BOT), event("type/bug", "maintainer", { removed: true })];
   const suggestions = [{ number: 7, suggestion: { labels: ["type/bug"], unsure: ["prio"] } }];
@@ -495,6 +654,8 @@ test("workflow: permissions, triggers and key are split as designed", () => {
   assert.match(code(judgeJob), /secrets\.anthropic_api_key/);
   assert.deepEqual(code(applyJob).match(/\w+: write/g), ["issues: write"]);
   assert.doesNotMatch(applyJob, /secrets\./);
-  for (const job of [judgeJob, applyJob]) assert.match(job, /if: [\s\S]{0,20}\$\{\{ vars\.ISSUE_TRIAGE_ON == 'true'/);
+  for (const job of [judgeJob, applyJob]) {
+    assert.match(job, /if: [\s\S]{0,20}\$\{\{ vars\.ISSUE_TRIAGE_ON == 'true' && contains\(fromJSON\('\["issues", "schedule", "workflow_dispatch"\]'\), github\.event_name\)/);
+  }
   for (const line of code(text).match(/run: .*/g)) assert.doesNotMatch(line, /\$\{\{/);
 });

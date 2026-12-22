@@ -1,6 +1,12 @@
 // Labels a bot may never set, whatever its measured accuracy. Both steps check this list.
 // When one of them is suggested, step one passes on only "a human is needed".
 export const HIGH_IMPACT = Object.freeze(["prio/P0", "flag/release-blocker", "type/security"]);
+// For repositories whose labels.json lacks them: they are still judged, since they only ever ask for a person.
+export const HIGH_IMPACT_LABELS = Object.freeze([
+  { name: "prio/P0", description: "Critical, drop everything: crash, data loss, exploitable vulnerability, site down" },
+  { name: "flag/release-blocker", description: "Must be fixed before the next release" },
+  { name: "type/security", description: "Security: vulnerability or hardening" },
+]);
 
 // Labels the model is never offered and the tool never touches: set by people, or for PRs only.
 const HUMAN_ONLY = ["status/in-progress", "status/duplicate", "status/wontfix"];

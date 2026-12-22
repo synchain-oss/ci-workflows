@@ -27,7 +27,9 @@ function client({ token, repo, baseUrl = process.env.GITHUB_API_URL || "https://
     }
     if (response.status === 404 && missing !== undefined) return missing;
     if (!response.ok) throw new Error(`GitHub ${method} ${path.split("?")[0]}: HTTP ${response.status}`);
-    return response.status === 204 ? null : response.json();
+    if (response.status === 204) return null;
+    // The parser's own message quotes the text it could not read.
+    try { return await response.json(); } catch { throw new Error(`GitHub ${method} ${path.split("?")[0]}: invalid response`); }
   };
 }
 
@@ -75,7 +77,10 @@ export function createReader(options) {
     labelExists: async (name) => (await request("GET", `/labels/${encodeURIComponent(name)}`, { missing: null })) !== null,
     /** No `ref`: always the default branch, which outsiders cannot change. */
     vocabulary: async () => {
-      const labels = vocabularyLabels(JSON.parse((await file(".github/labels.json")).replace(/^\uFEFF/, "")));
+      const text = (await file(".github/labels.json")).replace(/^\uFEFF/, "");
+      let manifest;
+      try { manifest = JSON.parse(text); } catch { throw new Error(".github/labels.json is not valid JSON"); }
+      const labels = vocabularyLabels(manifest);
       if (!labels.length) throw new Error(".github/labels.json lists no labels");
       return labels;
     },

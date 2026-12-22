@@ -1,7 +1,7 @@
 // Builds the model request and reads the answer. The model gets no tools: it can only fill in
 // a JSON form whose choices come from the repository's labels.json.
-import { isHighImpact, isOffLimits, isRuleOnly } from "./high-impact.mjs";
-import { GROUPS, groupOf, sameLabel, vocabularyLabels } from "./rules.mjs";
+import { HIGH_IMPACT, HIGH_IMPACT_LABELS, isHighImpact, isOffLimits, isRuleOnly } from "./high-impact.mjs";
+import { GROUPS, groupOf, hasLabel, sameLabel, vocabularyLabels } from "./rules.mjs";
 
 export const DEFAULT_MODEL = "claude-haiku-5-5";
 export const BODY_LIMIT = 20_000;
@@ -9,11 +9,13 @@ const UNSURE = "unsure";
 const NONE = "none";
 const SINGLE = ["type", "prio", "status"];
 
-/** The labels the model may choose from, by group. Groups without labels are left out. */
+/** The labels the model may choose from, by group: the repository's own, and always the high-impact ones. */
 export function modelOptions(vocabulary) {
+  const own = vocabularyLabels(vocabulary);
+  const all = [...own, ...HIGH_IMPACT_LABELS.filter(({ name }) => !hasLabel(own.map((label) => label.name), name))];
   const options = new Map();
   for (const group of GROUPS) {
-    const labels = vocabularyLabels(vocabulary).filter(({ name }) =>
+    const labels = all.filter(({ name }) =>
       groupOf(name) === group && !isOffLimits(name) && !isRuleOnly(name));
     if (labels.length) options.set(group, labels);
   }
@@ -85,17 +87,20 @@ export function buildRequest({ issue, vocabulary, guidance = "", model = DEFAULT
 
 /**
  * `raw` is the Messages API response, or just the answer text. Anything unexpected becomes `error`
- * with no labels; `high` stays true when a high-impact label was recognized or the model refused.
+ * with no labels; `high` stays true when a high-impact label shows up anywhere, even in a cut-off
+ * answer, or when the model refused.
  */
 export function parseAnswer(raw, vocabulary) {
-  const failed = (error, high = false) => ({ labels: [], unsure: ["type", "prio"], high, error });
   let text = raw;
+  const failed = (error, high = false) => ({ labels: [], unsure: ["type", "prio"], error,
+    high: high || (typeof text === "string" && HIGH_IMPACT.some((name) => text.toLowerCase().includes(name.toLowerCase()))) });
   if (raw !== null && typeof raw === "object") {
     // Security reports may be refused, so a refusal also needs a person.
     if (raw.stop_reason === "refusal") return failed("refusal", true);
+    text = Array.isArray(raw.content)
+      ? raw.content.filter((block) => block?.type === "text").map((block) => block.text).join("") : null;
     if (raw.stop_reason !== "end_turn") return failed("stopped-early");
-    if (!Array.isArray(raw.content)) return failed("format");
-    text = raw.content.filter((block) => block?.type === "text").map((block) => block.text).join("");
+    if (text === null) return failed("format");
   }
   let answer;
   try { answer = JSON.parse(text); } catch { return failed("format"); }

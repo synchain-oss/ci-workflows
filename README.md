@@ -217,7 +217,12 @@ jobs:
   in `auto_labels`, one at a time as each proves accurate enough.
 - **Never set automatically**: `prio/P0`, `flag/release-blocker` and `type/security`. When one is
   suggested (or the model refuses), the log says only that a person should look, and one fixed
-  comment asks the maintainer to do so, in both modes: once per issue, at most five a day.
+  comment asks the maintainer to do so, in both modes: once per issue, at most five a day (a few more when
+  many issues arrive at the same moment). From then on that issue is left to people. These three are looked
+  for even when `labels.json` does not list them.
+- **No usable answer**: when the model fails, times out or is cut off, `status/needs-triage` stays or is
+  added, and an outsider's title or template does not set a type. Only type and priority decide whether an
+  issue counts as triaged; doubt about an area, platform or format does not.
 - **People win**: it only adds labels, never brings back one that a person removed, and leaves a
   type, priority or status group alone once a person has changed it. The only label it takes away
   is `status/needs-triage`, or its own when it collided with someone else's.

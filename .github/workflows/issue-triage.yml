@@ -55,16 +55,21 @@ on:
 
 permissions: {}
 
-# One run at a time per issue, so two runs cannot both add a label of the same group.
+# One run at a time per issue, so two runs cannot both add a label of the same group. An outsider's edit is
+# skipped below; it gets a group of its own, or it would push a waiting manual run out of the queue.
 concurrency:
-  group: issue-triage-${{ github.repository }}-${{ inputs.issue_number || (inputs.sweep && 'sweep') || github.event.issue.number }}
+  group: >-
+    issue-triage-${{ github.repository }}-${{ inputs.issue_number || (inputs.sweep && 'sweep') || github.event.issue.number
+    }}${{ github.event.action == 'edited' && !contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'),
+    github.event.issue.author_association) && format('-skipped-{0}', github.run_id) || '' }}
   cancel-in-progress: false
 
 jobs:
   judge:
-    # Edits by outsiders are ignored; the script checks this again.
+    # Other events, and edits of outsiders' issues, are ignored; the script checks this again.
     if: >-
-      ${{ vars.ISSUE_TRIAGE_ON == 'true' && (github.event_name != 'issues' || github.event.action != 'edited'
+      ${{ vars.ISSUE_TRIAGE_ON == 'true' && contains(fromJSON('["issues", "schedule", "workflow_dispatch"]'), github.event_name)
+      && (github.event_name != 'issues' || github.event.action != 'edited'
       || (contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.issue.author_association)
       && contains(github.event.issue.labels.*.name, 'status/needs-triage'))) }}
     runs-on: ubuntu-slim
@@ -99,7 +104,9 @@ jobs:
 
   apply:
     needs: judge
-    if: ${{ vars.ISSUE_TRIAGE_ON == 'true' && needs.judge.outputs.suggestions != '' && needs.judge.outputs.suggestions != '[]' }}
+    if: >-
+      ${{ vars.ISSUE_TRIAGE_ON == 'true' && contains(fromJSON('["issues", "schedule", "workflow_dispatch"]'), github.event_name)
+      && needs.judge.outputs.suggestions != '' && needs.judge.outputs.suggestions != '[]' }}
     runs-on: ubuntu-slim
     timeout-minutes: 14
     permissions:

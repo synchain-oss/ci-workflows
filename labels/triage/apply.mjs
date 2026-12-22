@@ -4,7 +4,7 @@ import { pathToFileURL } from "node:url";
 import { createReader, createWriter } from "./github.mjs";
 import { isHighImpact, isOffLimits, isRuleOnly, mayBeAutomatic } from "./high-impact.mjs";
 import { SWEEP_LIMIT, readTrigger } from "./judge.mjs";
-import { EXCLUSIVE, EXTERNAL, GROUPS, NEEDS_TRIAGE, groupOf, hasLabel, isInsider, isOutsider, isTriaged,
+import { EXCLUSIVE, EXTERNAL, GROUPS, NEEDS_TRIAGE, groupOf, hasLabel, isOutsider, isTriaged,
   sameLabel, vocabularyNames, whyNotTriage } from "./rules.mjs";
 
 const BOT = "github-actions[bot]";
@@ -36,7 +36,7 @@ function labelHistory({ issue, timeline, templates, migratedAt }) {
     const byAuthor = Boolean(entry.actor?.login) && entry.actor.login === issue.author.login;
     let by = "human";
     if (entry.actor?.login === BOT) by = "bot";
-    else if (added && byAuthor && !isInsider(issue.author)) by = "template"; // outsiders cannot label
+    else if (added && byAuthor && isOutsider(issue.author)) by = "template"; // outsiders cannot label
     else if (added && byAuthor && at - Date.parse(issue.createdAt) <= TEMPLATE_WINDOW && hasLabel(templateLabels, name)) {
       by = "template";
     }
@@ -47,7 +47,7 @@ function labelHistory({ issue, timeline, templates, migratedAt }) {
 
 /** Keeps what step one may legitimately say; everything else is dropped without being echoed. */
 function readSuggestion(suggestion, names) {
-  const nothing = { labels: [], unsure: ["type", "prio"], needsHuman: false };
+  const nothing = { labels: [], unsure: ["type", "prio"], needsHuman: false, modelFailed: true };
   if (suggestion === null || typeof suggestion !== "object") return { ...nothing, dropped: ["malformed"] };
   const labels = Array.isArray(suggestion.labels) ? suggestion.labels : [];
   if (suggestion.needsHuman === true || labels.some((name) => typeof name === "string" && isHighImpact(name))) {
@@ -69,7 +69,7 @@ function readSuggestion(suggestion, names) {
       kept = kept.filter((name) => groupOf(name) !== group);
     }
   }
-  return { labels: kept, unsure: [...unsure], needsHuman: false, dropped: [...dropped] };
+  return { labels: kept, unsure: [...unsure], needsHuman: false, modelFailed: suggestion.modelFailed === true, dropped: [...dropped] };
 }
 
 /**
@@ -86,7 +86,11 @@ export function planWrites({ issueNow, timeline, vocabulary, suggestion, config 
   if (Number.isNaN(migratedAt)) return stop("bad-migration-date");
 
   const names = vocabularyNames(vocabulary);
-  const { labels: suggested, unsure, needsHuman, dropped } = readSuggestion(suggestion, names);
+  // Once a person was asked, it stays with that person: a later, milder answer (after an edit, say) must not
+  // take the issue off the list, or reveal by comparison what the first one was about.
+  const reminded = timeline.some((entry) => entry?.event === "commented" && isReminder(entry));
+  const { labels: suggested, unsure, needsHuman, modelFailed, dropped } =
+    readSuggestion(reminded ? { needsHuman: true } : suggestion, names);
   const skipped = new Set(dropped);
   const events = labelHistory({ issue, timeline, templates, migratedAt });
   const automatic = (name) => config.mode === "auto" && Array.isArray(config.autoLabels) &&
@@ -112,7 +116,10 @@ export function planWrites({ issueNow, timeline, vocabulary, suggestion, config 
     if (outsiderDone && !isRuleOnly(name)) return refuse("outsider-once");
     if (["area", "platform", "format"].includes(group) &&
         [...botAdds, ...add].filter((label) => groupOf(label) === group).length >= PER_GROUP) return refuse(`limit:${group}`);
-    if (botAdds.length + add.length >= PER_ISSUE) return refuse("limit:issue");
+    // needs-triage is outside the limit: an issue that is not sorted yet must stay on the list.
+    if (name !== NEEDS_TRIAGE && [...botAdds, ...add].filter((label) => !sameLabel(label, NEEDS_TRIAGE)).length >= PER_ISSUE) {
+      return refuse("limit:issue");
+    }
     add.push(name);
     after.push(name);
     return true;
@@ -130,18 +137,19 @@ export function planWrites({ issueNow, timeline, vocabulary, suggestion, config 
   const typeOpen = Boolean(type) && lastSetBy(type) === "template" && !locked("type") &&
     (unsure.includes("type") || suggested.some((name) => groupOf(name) === "type" && !sameLabel(name, type)));
   if (typeOpen) skipped.add("type-not-confirmed");
+  // When the model was asked and failed, labels from the rules alone do not finish the triage.
+  const waiting = !isTriaged(after) || (modelFailed && !isTriaged(issue.labels));
   const remove = [];
   if (hasLabel(after, NEEDS_TRIAGE)) {
-    if (!needsHuman && !typeOpen && isTriaged(after)) {
+    if (!modelFailed && !typeOpen && !waiting) {
       if (!automatic(NEEDS_TRIAGE)) skipped.add("suggest-only");
       else if (locked("status") || !["bot", "template"].includes(lastSetBy(NEEDS_TRIAGE))) skipped.add("locked:status");
       else remove.push(issue.labels.find((name) => sameLabel(name, NEEDS_TRIAGE)));
     }
-  } else if (!isTriaged(after) && !after.some((name) => groupOf(name) === "status")) {
+  } else if (waiting && !after.some((name) => groupOf(name) === "status")) {
     consider(NEEDS_TRIAGE);
   }
 
-  const reminded = timeline.some((entry) => entry?.event === "commented" && isReminder(entry));
   if (needsHuman) {
     // Public logs must not hint at which high-impact label it was, so nothing else is reported.
     return { add, remove: [], comment: reminded ? null : config.privateReporting === true ? "A" : "B",
