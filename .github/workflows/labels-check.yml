@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - 'labels/**'
+      - '.github/labels.json'
       - '.github/workflows/labels-check.yml'
 
 permissions: {}
@@ -24,5 +25,7 @@ jobs:
           package-manager-cache: false
       - name: Check standard
         run: node labels/sync-labels.mjs check-standard
+      - name: Check this repository's vocabulary
+        run: node labels/sync-labels.mjs check --labels .github/labels.json
       - name: Test label synchronization
         run: node labels/test/run.mjs

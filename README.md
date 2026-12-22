@@ -49,6 +49,7 @@ jobs:
     with:
       provider: opencode-go
       ignore_globs: '["package-lock.json", "**/package-lock.json"]'
+      review_labels: false
     secrets:
       api_key: ${{ secrets.OPENCODE_GO_API_KEY_FOR_REVIEW }}
 ```
@@ -266,6 +267,7 @@ the commit. A caller pinned to a commit SHA sees that commit.
 ## Issue labels
 
 Issues and PRs share an organization-wide label standard. See the [label rules and migration guide](labels/README.md) for repository profiles and synchronization.
+This repository uses the `tool` profile; its own vocabulary is [`.github/labels.json`](.github/labels.json).
 
 ## Pinning rule
 
