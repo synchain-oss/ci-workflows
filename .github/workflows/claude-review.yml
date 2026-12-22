@@ -249,8 +249,8 @@ jobs:
             echo "::error::该 PR 含符号链接，按安全策略不做 AI 审查，请维护者本地人工审。"
             exit 1
           fi
-          # The action re-checks out the PR head after this check; with this setting any
-          # symlink pushed in between is written as a plain file holding the target path.
+          # The action checks out the PR head (the event's head SHA) after this check; with this
+          # setting any symlink in it is written as a plain file holding the target path.
           git config core.symlinks false
           # Delete before creating: the PR may ship its own .ot-review/ symlinks, and `>`
           # would follow them out of the workspace.
@@ -273,7 +273,7 @@ jobs:
           echo "runner worker: $(readlink -f "/proc/$PPID/exe" 2>/dev/null || echo unknown)"
 
       - name: Claude PR review
-        uses: anthropics/claude-code-action@5eb090f3c3afd701a0672cd32981197ca27688f6 # v1.0.253
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         with:
           claude_code_oauth_token: ${{ secrets.claude_code_oauth_token }}
           # Use this job's GITHUB_TOKEN instead of the Claude GitHub App token. From a
@@ -310,15 +310,20 @@ jobs:
           # Tool boundary. The model reads untrusted text (diff, title, body); it must not get
           # tools that read the environment, run commands or write anything out. The tracking
           # comment and inline comments are the only write channels.
-          # - track_progress puts pull_request events in tag mode, which grants
-          #   --permission-mode acceptEdits and Bash(git add/commit/rm). Measured in a repo with
-          #   this same config: --allowedTools does not stop Bash, only deny rules do. So:
+          # - track_progress puts pull_request events in tag mode, which sets --permission-mode
+          #   auto (acceptEdits before v1.0.273) and allows the action's git add / commit / push /
+          #   rm scripts through Bash. --allowedTools is no allow list: it does not stop Bash. So:
           #   1. --tools narrows built-in tools to Read/Glob/Grep (allow list; the action's MCP
           #      comment tools are unaffected);
           #   2. --disallowedTools adds a deny list: Bash, edit tools, network tools, sub-agents,
           #      scheduling / notification / messaging tools;
           #   3. the diff is pre-written by the previous step.
-          #   Re-check the deny list on every action upgrade.
+          #   Re-check the deny list on every action upgrade (last: v1.0.298, Claude Code 2.1.345).
+          # - The permission mode is left at the action's default: with the path-less Read / Glob /
+          #   Grep in --allowedTools, auto and acceptEdits give the model the same access. Reads
+          #   outside the workspace are allowed in both, so the Read deny rules are the only limit
+          #   there. If Read is ever narrowed to Read(./**), also set --permission-mode
+          #   acceptEdits: auto would still allow reads outside the workspace.
           # - Read deny rules: workspace .git/ (tag mode writes the token into origin's URL),
           #   /proc (process env), /sys, /run and /var/run, /tmp, /etc, the runner install dir
           #   (.credentials, diag logs), the runner _temp dir (checkout's credential file),
@@ -327,13 +332,12 @@ jobs:
           #   /github/runner_temp/git-credentials-*.config; unused on ubuntu-slim, denied anyway).
           #   Paths follow the ubuntu-latest layout; the previous step logs this runner's paths.
           #   Known: /home/runner/work/_actions/** (the action's own public code) stays readable.
-          # - Residual window: the symlink check sees the event's merge commit; the action then
-          #   re-checks out the PR head by branch name, so commits pushed in between are not
-          #   checked. core.symlinks=false (set in the previous step) keeps any symlink in them
-          #   from being created as a link; same-repo PRs only, whose authors already have
-          #   write access.
+          # - The symlink check sees the event's merge commit; the action then checks out the PR
+          #   head at the event's head SHA and fails if the PR has moved on since, so no unchecked
+          #   later push is reviewed. core.symlinks=false (set in the previous step) stays as a
+          #   second layer: no symlink is created as a link.
           claude_args: |
             --model ${{ inputs.model }}
             --tools "Read,Glob,Grep"
             --allowedTools "mcp__github_inline_comment__create_inline_comment,Read,Glob,Grep"
-            --disallowedTools "Bash,Edit,MultiEdit,Write,NotebookEdit,WebFetch,WebSearch,Agent,Task,RemoteTrigger,CronCreate,CronDelete,CronList,PushNotification,SendMessage,ScheduleWakeup,Monitor,Workflow,Skill,Read(./.git/**),Read(//home/runner/work/**/.git/**),Read(//proc/**),Read(//sys/**),Read(//run/**),Read(//var/run/**),Read(//tmp/**),Read(//etc/**),Read(//home/runner/work/_temp/**),Read(//home/runner/actions-runner/**),Read(//home/runner/.*/**),Read(//home/runner/.*),Read(//github/**)"
+            --disallowedTools "Bash,Edit,MultiEdit,Write,NotebookEdit,WebFetch,WebSearch,Agent,Task,RemoteTrigger,CronCreate,CronDelete,CronList,PushNotification,SendMessage,ScheduleWakeup,Monitor,Workflow,Skill,DesignSync,EnterWorktree,ExitWorktree,Read(./.git/**),Read(//home/runner/work/**/.git/**),Read(//proc/**),Read(//sys/**),Read(//run/**),Read(//var/run/**),Read(//tmp/**),Read(//etc/**),Read(//home/runner/work/_temp/**),Read(//home/runner/actions-runner/**),Read(//home/runner/.*/**),Read(//home/runner/.*),Read(//github/**)"

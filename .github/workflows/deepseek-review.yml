@@ -107,14 +107,14 @@ jobs:
             exit 1
           fi
           # claude-code-action restores the PR-controllable config paths from the base branch
-          # only for PR events (src/entrypoints/run.ts + restore-config.ts, v1.0.253);
+          # only for PR events (src/entrypoints/run.ts + restore-config.ts, v1.0.298);
           # workflow_dispatch gets the PR head's copies, so hooks in .claude/settings.json or
           # servers in .mcp.json would run with the API key in the environment. Same list and
           # method as the action: delete the PR's copies, then check out the base branch's.
           # Re-check the list (SENSITIVE_PATHS) on every action upgrade.
           base=$(gh pr view "$PR_NUMBER" -R "$REPO" --json baseRefName --jq .baseRefName)
           git check-ref-format --branch "$base" > /dev/null
-          sensitive=(.claude .mcp.json .claude.json .gitmodules .ripgreprc CLAUDE.md CLAUDE.local.md .husky)
+          sensitive=(.claude .mcp.json .claude.json .gitmodules .ripgreprc CLAUDE.md CLAUDE.local.md AGENTS.md .husky)
           rm -rf -- "${sensitive[@]}"
           # A failed fetch leaves the paths deleted (safe), just without the base's CLAUDE.md.
           if git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
@@ -138,7 +138,7 @@ jobs:
 
       - name: DeepSeek PR review
         id: review
-        uses: anthropics/claude-code-action@5eb090f3c3afd701a0672cd32981197ca27688f6 # v1.0.253
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         with:
           anthropic_api_key: ${{ secrets.api_key }}
           github_token: ${{ github.token }}
@@ -167,10 +167,12 @@ jobs:
 
             ${{ inputs.extra_prompt }}
           # Model comes from ANTHROPIC_MODEL (job env); the action lets it override --model.
+          # Tool boundary: see claude-review.yml. ANTHROPIC_BASE_URL (job env) keeps the action from
+          # starting this session in auto mode, its default since v1.0.273.
           claude_args: |
             --tools "Read,Glob,Grep"
             --allowedTools "Read,Glob,Grep"
-            --disallowedTools "Bash,Edit,MultiEdit,Write,NotebookEdit,WebFetch,WebSearch,Agent,Task,RemoteTrigger,CronCreate,CronDelete,CronList,PushNotification,SendMessage,ScheduleWakeup,Monitor,Workflow,Skill,Read(./.git/**),Read(//home/runner/work/**/.git/**),Read(//proc/**),Read(//sys/**),Read(//run/**),Read(//var/run/**),Read(//tmp/**),Read(//etc/**),Read(//home/runner/work/_temp/**),Read(//home/runner/actions-runner/**),Read(//home/runner/.*/**),Read(//home/runner/.*),Read(//github/**)"
+            --disallowedTools "Bash,Edit,MultiEdit,Write,NotebookEdit,WebFetch,WebSearch,Agent,Task,RemoteTrigger,CronCreate,CronDelete,CronList,PushNotification,SendMessage,ScheduleWakeup,Monitor,Workflow,Skill,DesignSync,EnterWorktree,ExitWorktree,Read(./.git/**),Read(//home/runner/work/**/.git/**),Read(//proc/**),Read(//sys/**),Read(//run/**),Read(//var/run/**),Read(//tmp/**),Read(//etc/**),Read(//home/runner/work/_temp/**),Read(//home/runner/actions-runner/**),Read(//home/runner/.*/**),Read(//home/runner/.*),Read(//github/**)"
 
       - name: Post review comment
         if: always() && steps.review.outputs.execution_file != ''
