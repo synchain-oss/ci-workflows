@@ -20,7 +20,7 @@ on:
         default: ""
       model:
         type: string
-        default: claude-opus-5-5
+        default: claude-opus-5-6
       promotion_heads:
         description: JSON list. A PR from one of these heads into a promotion base is a promotion and is skipped.
         type: string
