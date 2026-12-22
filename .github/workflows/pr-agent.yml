@@ -67,9 +67,9 @@ on:
         type: boolean
         default: true
       review_labels:
-        description: false = /review adds no "Review effort" / "Possible security concern" labels.
+        description: true = /review adds "Review effort x/5" / "Possible security concern" labels to the PR.
         type: boolean
-        default: true
+        default: false
       promotion_heads:
         description: JSON list. A PR from one of these heads into a promotion base is a promotion and is skipped.
         type: string
