@@ -10,6 +10,7 @@ and the review prompt skeleton live here, so a fix lands everywhere at once.
 | `pr-agent.yml` | [pr-agent](https://github.com/The-PR-Agent/pr-agent) describe / review. Provider `opencode-go` (DeepSeek V4.1 Flash via OpenCode Go), `deepseek-api` (DeepSeek's own API) or `anthropic` (Claude Haiku 5.5 on API credit). | `pull_request` |
 | `claude-review.yml` | Claude Code review on the owner's Claude subscription, no shell, inline comments + one tracking comment. | `pull_request` |
 | `deepseek-review.yml` | The same review on a DeepSeek model, for when the Claude quota is used up. | `workflow_dispatch` only |
+| `issue-triage.yml` | Suggests labels for new issues with fixed rules plus Claude Haiku 5.5, and can set them once a repository allows it. Off by default; see [Issue triage](#issue-triage). | `issues` / `schedule` / `workflow_dispatch` |
 | `bump-pr-agent.yml` | Weekly: when a new pr-agent image is released and its provenance verifies, opens an issue naming the `pr-agent.yml` line to change (the maintainer opens the PR by hand); opens or updates a `bump-pr-agent failed` issue when a run fails. | this repo only |
 
 ## Policy (defaults)
@@ -177,6 +178,51 @@ jobs:
 This repo runs it on itself through `workflow-lint-self.yml` (every PR and push to `main`,
 plus `node --check` on the skills' scripts); its exceptions are in `.github/zizmor.yml`
 and its runner labels in `.github/actionlint.yaml`.
+
+## Issue triage
+
+`issue-triage.yml` judges one issue (or, with `sweep: true`, up to 50 open ones still waiting for
+triage) and logs suggested labels from the repository's own `.github/labels.json`. The code and
+its safety rules are in [`labels/triage/`](labels/triage/). Pull requests are never touched.
+
+`.github/workflows/issue-triage.yml` (must be on the default branch)
+
+```yaml
+name: Issue triage
+on:
+  issues:
+    types: [opened, edited]
+  schedule:
+    - cron: '17 6 3 * *'
+  workflow_dispatch:
+    inputs:
+      issue_number: { description: Issue number, required: true, type: string }
+permissions: {}
+jobs:
+  issue-triage:
+    permissions: { contents: read, issues: write }
+    uses: synchain-oss/ci-workflows/.github/workflows/issue-triage.yml@<40-hex sha> # vX.Y.Z
+    with:
+      issue_number: ${{ inputs.issue_number }}
+      sweep: ${{ github.event_name == 'schedule' }}
+      # private_reporting: true          # private vulnerability reporting is on
+      # private_content_to_model: true   # private repositories: otherwise rules only
+    secrets:
+      anthropic_api_key: ${{ secrets.ISSUE_TRIAGE_ANTHROPIC_API_KEY }}
+```
+
+- **Switch**: nothing runs unless the variable `ISSUE_TRIAGE_ON` is `true`. Without the key only
+  the fixed rules run.
+- **Modes**: `mode: suggest` (default) writes no label. `mode: auto` writes only the labels listed
+  in `auto_labels`, one at a time as each proves accurate enough.
+- **Never set automatically**: `prio/P0`, `flag/release-blocker` and `type/security`. When one is
+  suggested (or the model refuses), the log says only that a person should look, and one fixed
+  comment asks the maintainer to do so, in both modes: once per issue, at most five a day.
+- **People win**: it only adds labels, never brings back one that a person removed, and leaves a
+  type, priority or status group alone once a person has changed it. The only label it takes away
+  is `status/needs-triage`, or its own when it collided with someone else's.
+- Issue titles and bodies are sent to the model as data, comments are not. The model has no tools,
+  the job that calls it has a read-only token, and the job that writes has no model key.
 
 ## Local runner (private repos)
 

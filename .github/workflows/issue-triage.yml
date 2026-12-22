@@ -1,0 +1,129 @@
+name: issue-triage (reusable)
+
+# Suggests labels for one issue (or, monthly, for the ones still waiting) and, once the caller
+# allows it, sets them. Scripts and tests: labels/triage/ and labels/test/triage.test.mjs.
+#
+# Issue texts are written by anyone and are data only. Two jobs keep them away from the token:
+# - judge: read-only token plus the model key. The model gets no tools; its answer is reduced to
+#   label names from the repository's labels.json, "unsure", or a bare "a human is needed".
+# - apply: `issues: write` and no model key. It checks everything again and can only add labels,
+#   remove status/needs-triage (or a label it has just added) and post one fixed reminder.
+# prio/P0, flag/release-blocker and type/security are never set (labels/triage/high-impact.mjs).
+#
+# Off unless the variable ISSUE_TRIAGE_ON is `true`. Callers trigger it from `issues`
+# (opened, edited), `schedule` and `workflow_dispatch` only; never from pull_request_target.
+# Keep GITHUB_TOKEN: labels set with a personal or app token would start other workflows.
+
+on:
+  workflow_call:
+    inputs:
+      issue_number:
+        description: Issue to judge again by hand. Empty = the issue of the event.
+        type: string
+        default: ""
+      sweep:
+        description: Judge up to 50 open issues that are still waiting for triage (monthly schedule).
+        type: boolean
+        default: false
+      mode:
+        description: "suggest (write no label) | auto (write the labels listed in auto_labels)"
+        type: string
+        default: suggest
+      auto_labels:
+        description: Labels that may be set in auto mode, separated by commas or new lines. High-impact ones are ignored.
+        type: string
+        default: ""
+      private_reporting:
+        description: true when the repository has private vulnerability reporting on; picks the reminder's wording.
+        type: boolean
+        default: false
+      migrated_at:
+        description: When the label migration finished (ISO date). Labels removed before it do not count as removed by a person.
+        type: string
+        default: ""
+      private_content_to_model:
+        description: Allow a private repository's issue texts to be sent to the model. Off = rules only there.
+        type: boolean
+        default: false
+      model:
+        type: string
+        default: claude-haiku-5-5
+    secrets:
+      anthropic_api_key:
+        description: Without it only the fixed rules run.
+        required: false
+
+permissions: {}
+
+# One run at a time per issue, so two runs cannot both add a label of the same group.
+concurrency:
+  group: issue-triage-${{ github.repository }}-${{ inputs.issue_number || (inputs.sweep && 'sweep') || github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  judge:
+    # Edits by outsiders are ignored; the script checks this again.
+    if: >-
+      ${{ vars.ISSUE_TRIAGE_ON == 'true' && (github.event_name != 'issues' || github.event.action != 'edited'
+      || (contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.issue.author_association)
+      && contains(github.event.issue.labels.*.name, 'status/needs-triage'))) }}
+    runs-on: ubuntu-slim
+    timeout-minutes: 14
+    permissions:
+      contents: read   # labels.json and issue templates of the default branch
+      issues: read
+    outputs:
+      suggestions: ${{ steps.judge.outputs.suggestions }}
+    steps:
+      # This repository's scripts at the commit of this workflow; nothing from the caller runs.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: synchain-oss/ci-workflows
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+      - name: Judge
+        id: judge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ANTHROPIC_API_KEY: ${{ secrets.anthropic_api_key }}
+          ISSUE_TRIAGE_ON: ${{ vars.ISSUE_TRIAGE_ON }}
+          REPO: ${{ github.repository }}
+          PRIVATE_CONTENT_TO_MODEL: ${{ inputs.private_content_to_model }}
+          MODEL: ${{ inputs.model }}
+          INPUT_NUMBER: ${{ inputs.issue_number }}
+          INPUT_SWEEP: ${{ inputs.sweep }}
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_ACTION: ${{ github.event.action }}
+          EVENT_NUMBER: ${{ github.event.issue.number }}
+        run: node labels/triage/judge.mjs
+
+  apply:
+    needs: judge
+    if: ${{ vars.ISSUE_TRIAGE_ON == 'true' && needs.judge.outputs.suggestions != '' && needs.judge.outputs.suggestions != '[]' }}
+    runs-on: ubuntu-slim
+    timeout-minutes: 14
+    permissions:
+      contents: read   # reads labels.json and issue templates again
+      issues: write    # labels and the reminder; GitHub has no narrower permission
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: synchain-oss/ci-workflows
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+      - name: Check and apply
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_TRIAGE_ON: ${{ vars.ISSUE_TRIAGE_ON }}
+          REPO: ${{ github.repository }}
+          SUGGESTIONS: ${{ needs.judge.outputs.suggestions }}
+          MODE: ${{ inputs.mode }}
+          AUTO_LABELS: ${{ inputs.auto_labels }}
+          PRIVATE_REPORTING: ${{ inputs.private_reporting }}
+          MIGRATED_AT: ${{ inputs.migrated_at }}
+          INPUT_NUMBER: ${{ inputs.issue_number }}
+          INPUT_SWEEP: ${{ inputs.sweep }}
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_ACTION: ${{ github.event.action }}
+          EVENT_NUMBER: ${{ github.event.issue.number }}
+        run: node labels/triage/apply.mjs
