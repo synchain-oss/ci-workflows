@@ -96,6 +96,23 @@ jobs:
       api_key: ${{ secrets.OPENCODE_GO_API_KEY_FOR_REVIEW }}
 ```
 
+### What the colour of a review check means (from `v2.3.0`)
+
+| Check | Meaning |
+|---|---|
+| green | This run's review is on the PR; the run summary links it. |
+| green, with a "Not reviewed" PR comment and notice | pr-agent found nothing to review: empty diff, deletions only, or every file is in `ignore_globs`. |
+| grey (skipped) | Not reviewed on purpose: draft, fork, bot, promotion, other base, or no local runner with `fallback: skip` (the `route` job says so). |
+| grey (cancelled) | Replaced by a newer push, or cancelled by hand. |
+| red | No review was delivered: model timeout, empty answer, missing key, GitHub error. The error annotation names the cause. |
+
+- A red review is meant to be seen, not to block: do not make the review checks required. A
+  provider outage would stop every merge. `gh pr checks` does exit non-zero on it.
+- Nothing is retried automatically, because every attempt is billed. Use "Re-run all jobs".
+- A failed `/describe` with a delivered review is only a warning.
+- Inline comments that GitHub refuses (line not in the diff) are posted together as one PR comment.
+- Up to `v2.2.0` a failed pr-agent review left a green check and no comment.
+
 Notes for callers:
 
 - The caller job must grant the permissions shown; a called workflow cannot exceed them.
