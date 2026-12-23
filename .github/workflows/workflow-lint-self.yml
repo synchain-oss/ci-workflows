@@ -48,6 +48,10 @@ jobs:
             node --check "$f"
           done
 
+      # Runs the review workflows' own scripts against a fake gh and docker (no model call).
+      - name: Test the review delivery checks
+        run: node .github/scripts/test-review-check.mjs
+
   code-scanning:
     needs: workflow-lint
     # Runs when the SARIF artifact exists (also when lint found problems); public repository

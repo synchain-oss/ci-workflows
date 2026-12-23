@@ -234,6 +234,9 @@ jobs:
             echo "### claude-review"
             echo "central workflow: \`${CENTRAL_SHA:-unknown}\` (${CENTRAL_REF:-unknown})"
           } >> "$GITHUB_STEP_SUMMARY"
+          # claude-code-action never deletes this file. On a local runner it outlived the job, and
+          # from 2026-12-11 on every later run posted the same old comments on unrelated PRs.
+          rm -f /tmp/inline-comments-buffer.jsonl
           # Judge by the git index (mode 120000 = symlink), not the worktree; pipefail makes
           # a git error fail the step instead of passing as "no symlinks".
           set -o pipefail
@@ -273,6 +276,10 @@ jobs:
           echo "runner worker: $(readlink -f "/proc/$PPID/exe" 2>/dev/null || echo unknown)"
 
       - name: Claude PR review
+        id: claude
+        # Below the job's 15 minutes: a hang then ends as a failed step (red) and the check below
+        # still runs, instead of a cancelled job. Longest of 621 measured jobs: 9.5 minutes.
+        timeout-minutes: 12
         uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         with:
           claude_code_oauth_token: ${{ secrets.claude_code_oauth_token }}
@@ -284,6 +291,10 @@ jobs:
           # (contents: read): pushing is impossible even if the tool boundary failed.
           github_token: ${{ github.token }}
           track_progress: true
+          # Post inline comments at once. With the default they are held back and posted after the
+          # session, where a refusal (HTTP 422) is only logged; this way the model sees it and can
+          # correct the line. The last step posts whatever is still refused.
+          classify_inline_comments: "false"
           # extra_prompt stays last: repos end it with their untrusted-data declaration,
           # which their rules require at the very end of the prompt.
           prompt: |
@@ -341,3 +352,96 @@ jobs:
             --tools "Read,Glob,Grep"
             --allowedTools "mcp__github_inline_comment__create_inline_comment,Read,Glob,Grep"
             --disallowedTools "Bash,Edit,MultiEdit,Write,NotebookEdit,WebFetch,WebSearch,Agent,Task,RemoteTrigger,CronCreate,CronDelete,CronList,PushNotification,SendMessage,ScheduleWakeup,Monitor,Workflow,Skill,DesignSync,EnterWorktree,ExitWorktree,Read(./.git/**),Read(//home/runner/work/**/.git/**),Read(//proc/**),Read(//sys/**),Read(//run/**),Read(//var/run/**),Read(//tmp/**),Read(//etc/**),Read(//home/runner/work/_temp/**),Read(//home/runner/actions-runner/**),Read(//home/runner/.*/**),Read(//home/runner/.*),Read(//github/**)"
+
+      # Green only when this run's review text is on the PR. The action's own success says that
+      # the session ended normally, not that a comment was written.
+      # The execution file and the comment are untrusted: only jq reads them, and the file is
+      # never printed (it holds full tool output).
+      - name: Check that the review was delivered
+        if: ${{ !cancelled() && steps.claude.outcome != 'skipped' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          OUTCOME: ${{ steps.claude.outcome }}
+          CONCLUSION: ${{ steps.claude.outputs.conclusion }}
+          EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
+        run: |
+          set -euo pipefail
+          tmp=$(mktemp -d "${RUNNER_TEMP:-/tmp}/review-check.XXXXXX")
+          trap 'rm -rf "$tmp"' EXIT
+          bad() {
+            echo "**Review NOT delivered:** $1" >> "$GITHUB_STEP_SUMMARY"
+            echo "::error title=No review (Claude)::$1. Re-run all jobs of this run to try again."
+            exit 1
+          }
+
+          # Tool calls joined with their results: {name, input, error, text}.
+          have=no
+          if [ -n "${EXECUTION_FILE:-}" ] && [ -f "$EXECUTION_FILE" ] && jq '
+              def txt: if type == "array" then [.[] | .text? // empty] | join("\n") elif type == "string" then . else "" end;
+              (reduce (.[] | select(.type == "user") | .message.content | arrays | .[] | select(.type == "tool_result")) as $r
+                ({}; .[$r.tool_use_id] = {error: ($r.is_error == true), text: ($r.content | txt)})) as $res
+              | [ .[] | select(.type == "assistant") | .message.content | arrays | .[] | select(.type == "tool_use")
+                  | {name, input, error: ($res[.id].error // ($res[.id] == null)), text: ($res[.id].text // "")} ]
+            ' "$EXECUTION_FILE" > "$tmp/calls.json"; then have=yes; fi
+
+          # Inline comments GitHub refused (line or path not in the diff) and the model did not
+          # get through later: post them together as one normal comment, so no finding is lost.
+          # Done first, so findings survive a session that ended badly. Same redaction as the
+          # action's sanitizer; "<!--" and "@" are defused.
+          if [ "$have" = yes ]; then
+            jq -r '
+              def clean: tostring
+                | gsub("(ghp|gho|ghs|ghr|ghu)_[A-Za-z0-9_.-]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-ant-[A-Za-z0-9_-]{20,}|(AKIA|ASIA)[A-Z0-9]{16}|xox[abpsr]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{10,}\\.eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}"; "[REDACTED]")
+                | gsub("<!--"; "&lt;!--") | gsub("@"; "@\u200b");
+              [ .[] | select(.name == "mcp__github_inline_comment__create_inline_comment") ] as $c
+              | [ range(0; $c | length) as $i | $c[$i] | select(.error)
+                  | . as $f | select(any($c[$i + 1:][]; (.error | not) and .input.path == $f.input.path and .input.body == $f.input.body) | not)
+                  | .input ]
+              | unique_by([.path, .body])
+              | if length == 0 then empty else
+                  "**未能放到行上的审查意见**（GitHub 拒绝了这些行内评论，通常是行号或文件不在 diff 里）\n\n"
+                  + (map("`" + (.path | clean | gsub("[`\r\n]"; "")) + ":" + ((.line // .startLine // "?") | tostring) + "`\n\n"
+                         + (.body | clean | split("\n") | map("> " + .) | join("\n"))) | join("\n\n"))
+                  | .[0:60000]
+                end' "$tmp/calls.json" > "$tmp/lost.md"
+            if [ -s "$tmp/lost.md" ]; then
+              echo "::warning title=Claude review::GitHub refused some inline comments; they are posted together as one PR comment"
+              jq -n --rawfile b "$tmp/lost.md" --arg u "$GITHUB_SERVER_URL/$REPO/actions/runs/$GITHUB_RUN_ID" \
+                '{body: ($b + "\n\n<sub>[run](" + $u + ")</sub>")}' > "$tmp/lost.json"
+              gh api -X POST "repos/$REPO/issues/$PR_NUMBER/comments" --input "$tmp/lost.json" > /dev/null \
+                || bad "GitHub refused inline comments and they could not be posted as a normal comment either"
+            fi
+          fi
+
+          [ "$OUTCOME" = success ] || bad "the Claude step failed ($OUTCOME)"
+          [ "${CONCLUSION:-}" = success ] || bad "the Claude action ended without running a review"
+          [ "$have" = yes ] || bad "the action left no readable execution file"
+
+          # The tracking comment's id comes from the tool's own result, so an older run's
+          # comment can never be taken for this one.
+          id=$(jq -r '[ .[] | select(.name == "mcp__github_comment__update_claude_comment" and (.error | not))
+                        | .text | (fromjson? // {}) | .id? | numbers ] | last // ""' "$tmp/calls.json")
+          [ -n "$id" ] || bad "Claude finished without writing its review into the comment"
+          got=no
+          for i in 1 2 3; do
+            if gh api "repos/$REPO/issues/comments/$id" > "$tmp/comment.json"; then got=yes; break; fi
+            [ "$i" = 3 ] || sleep "${CHECK_SLEEP:-5}"
+          done
+          [ "$got" = yes ] || bad "the review comment could not be read back"
+          # Text = what follows the action's "---" header, without task boxes, headings and rules.
+          verdict=$(jq -r --arg run "/actions/runs/$GITHUB_RUN_ID" '
+            .body as $b
+            | (($b | index("\n---")) as $i | if $i == null then "" else $b[$i + 4:] end
+               | split("\n") | map(select(test("^\\s*([-*] \\[[ xX]\\]|#|<!--|---|$)") | not)) | join("") | length) as $n
+            | if ($b | startswith("**Claude finished") | not) then "the review comment is not marked as finished"
+              elif ($b | contains($run) | not) then "the review comment belongs to another run"
+              elif ($b | contains("I\u0027ll analyze this and get back to you")) then "the review comment still holds the placeholder text"
+              elif $n < 80 then "the review comment holds no review text"
+              else "ok" end' "$tmp/comment.json")
+          [ "$verdict" = ok ] || bad "$verdict"
+          url=$(jq -r .html_url "$tmp/comment.json")
+          echo "**Review delivered:** $url" >> "$GITHUB_STEP_SUMMARY"
+          echo "review delivered: $url"
