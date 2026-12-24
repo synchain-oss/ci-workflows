@@ -29,11 +29,15 @@ const bin = join(root, "bin");
 mkdirSync(bin);
 // Fake gh: GET <path> prints $FAKE/<key>.json (missing = API error); writes are recorded.
 writeFileSync(join(bin, "gh"), `#!/usr/bin/env bash
+case "$1 $2" in
+  "pr diff") cat "$FAKE/pr.diff"; exit 0 ;;
+  "pr view") echo x >> "$FAKE/views"; f="$FAKE/pr.$(wc -l < "$FAKE/views" | tr -d ' ').json"; [ -e "$f" ] || f="$FAKE/pr.json"; cat "$f"; exit 0 ;;
+esac
 method=GET; path=; input=; shift
 while [ $# -gt 0 ]; do case "$1" in
   -X) method=$2; shift 2 ;; --input) input=$2; shift 2 ;; -*) shift ;; *) path=$1; shift ;;
 esac; done
-if [ "$method" != GET ]; then [ -e "$FAKE/deny-write" ] && exit 1; echo "$method $path" >> "$FAKE/writes"; cat "$input" >> "$FAKE/written"; exit 0; fi
+if [ "$method" != GET ]; then [ -e "$FAKE/deny-write" ] && exit 1; if [ -e "$FAKE/deny-once" ]; then rm "$FAKE/deny-once"; exit 1; fi; echo "$method $path" >> "$FAKE/writes"; cat "$input" >> "$FAKE/written"; echo '{"html_url":"https://x/posted"}'; exit 0; fi
 case "$path" in
   rate_limit) printf 'HTTP/2.0 200 OK\\r\\nDate: Wed, 23 Dec 2026 10:00:00 GMT\\r\\n\\r\\n{}' ;;
   *issues/comments/*) cat "$FAKE/comment.json" ;;
@@ -54,8 +58,10 @@ function run(name, body, env, files, want, expect = {}) {
   mkdirSync(dir);
   for (const [f, text] of Object.entries(files)) writeFileSync(join(dir, f), text);
   for (const f of ["out", "summary"]) writeFileSync(join(dir, f), "");
+  expect.before?.(dir);
   const r = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", body], {
     encoding: "utf8",
+    cwd: expect.cwd ? join(dir, expect.cwd) : undefined,
     env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, FAKE: dir, RUNNER_TEMP: dir, CHECK_SLEEP: "0",
       GITHUB_OUTPUT: join(dir, "out"), GITHUB_STEP_SUMMARY: join(dir, "summary"), GITHUB_RUN_ID: "777",
       GITHUB_RUN_ATTEMPT: "1", GITHUB_SERVER_URL: "https://github.com", REPO: "o/r", PR_NUMBER: "5",
@@ -68,6 +74,8 @@ function run(name, body, env, files, want, expect = {}) {
   if (expect.says && !res.out.includes(expect.says)) bad.push(`output lacks "${expect.says}"`);
   if (expect.lacks && (res.out + res.written).includes(expect.lacks)) bad.push(`output has "${expect.lacks}"`);
   if (expect.posts && !res.written.includes(expect.posts)) bad.push(`posted text lacks "${expect.posts}"`);
+  if (expect.writes !== undefined && res.writes.trim() !== expect.writes) bad.push(`writes "${res.writes.trim()}", want "${expect.writes}"`);
+  if (expect.sums && !read("summary").includes(expect.sums)) bad.push(`summary lacks "${expect.sums}"`);
   if (expect.silent && res.writes) bad.push(`unexpected write: ${res.writes}`);
   if (existsSync(join(dir, "PWNED"))) bad.push("untrusted text was executed");
   console.log(`${bad.length ? "FAIL" : "ok  "} ${name}${bad.length ? ": " + bad.join("; ") + "\n" + res.out : ""}`);
@@ -146,7 +154,81 @@ cl("refused inline comment survives a failed session", { exec: inl("i1", "bug", 
 cl("shell text in a comment", { exec: [...inl("i1", "$(touch $FAKE/PWNED) `touch $FAKE/PWNED`", true, "$(touch $FAKE/PWNED)"), ...upd] }, 0, { posts: "touch" });
 
 // ---- deepseek-review ----
-run("deepseek: action ended early", script("deepseek-review.yml", "Post review comment"), { EXECUTION_FILE: "", MODEL: "m", RUN_URL: "u" }, {}, 1, { says: "without running" });
+const dsPost = script("deepseek-review.yml", "Post review comment");
+const MARK = "<!-- deepseek-review:automatic -->";
+const SHA = "a".repeat(40);
+const models = { "deepseek-v4.1-flash": { inputTokens: 40000, cacheCreationInputTokens: 5200, cacheReadInputTokens: 1500000, outputTokens: 9000 } };
+const done = (o = {}) => ({ type: "result", subtype: "success", is_error: false, num_turns: 12, total_cost_usd: 9.87, modelUsage: models, result: "Findings: `a.ts:3` is wrong.", ...o });
+function ds(name, { res = done(), exec, comments = [], files = {}, env = {} }, want, expect) {
+  const f = { "comments.json": comments.map((p) => JSON.stringify(p)).join("\n") || "[]", "exec.json": exec ?? JSON.stringify([{ type: "system" }, res]), ...files };
+  return run(`deepseek: ${name}`, dsPost, { EVENT: "pull_request", OUTCOME: "success", EXECUTION_FILE: "$DIR/exec.json", HEAD_SHA: SHA, PROVIDER: "opencode-go",
+    MODEL: "deepseek-v4.1-flash", RUN_URL: "https://run/777", MARK, NOW: "2026-12-26T02:00:00Z", ...env }, f, want, expect);
+}
+const POST = "POST repos/o/r/issues/5/comments";
+ds("first review creates the comment", {}, 0, { writes: POST, posts: `"body": "${MARK}\\n### DeepSeek PR review`, sums: "Findings: `a.ts:3` is wrong." });
+ds("the comment names the reviewed commit", {}, 0, { posts: `Reviewed commit: ${SHA}` });
+ds("a later push edits it, also on the second page", { comments: [[bot("hi")], [bot(MARK + "\nold", { id: 42 })]] }, 0, { writes: "PATCH repos/o/r/issues/comments/42" });
+ds("a user's comment with the mark is not touched", { comments: [[bot(MARK + "\nx", { user: { login: "mallory" } })]] }, 0, { writes: POST });
+ds("a comment that only quotes the mark is not touched", { comments: [[bot("see " + MARK)]] }, 0, { writes: POST });
+ds("pr-agent's comments are not touched", { comments: [[bot(R + mark), bot("<!-- review-status:not-reviewed:opencode-go -->")]] }, 0, { writes: POST });
+ds("a manual run always posts a new comment", { env: { EVENT: "workflow_dispatch" }, comments: [[bot(MARK + "\nold", { id: 42 })]] }, 0, { writes: POST, posts: "manual run", lacks: MARK });
+ds("a refused write is tried again, still one comment", { files: { "deny-once": "" } }, 0, { writes: POST });
+ds("a refused manual write is not repeated", { env: { EVENT: "workflow_dispatch" }, files: { "deny-once": "" } }, 1, { silent: true });
+ds("the write stays refused: red, text kept in the summary", { files: { "deny-write": "" } }, 1, { says: "did not accept", sums: "is wrong" });
+ds("comments cannot be read: red, no second comment", { files: { "comments.json": "not json" } }, 1, { silent: true });
+
+ds("usage line, weekend", {}, 0, { posts: "[run](https://run/777) · 12 turns · input 45.2k · cached 1.5M · output 9k · about $0.0167 of the plan</sub>", sums: "Usage: 12 turns", lacks: "9.87" });
+for (const [now, peak] of [["2026-12-24T01:00:00Z", 1], ["2026-12-24T03:59:59Z", 1], ["2026-12-24T04:00:00Z", 0], ["2026-12-24T06:00:00Z", 1], ["2026-12-24T09:59:59Z", 1], ["2026-12-24T10:00:00Z", 0], ["2026-12-24T00:59:59Z", 0], ["2026-12-27T08:00:00Z", 0]])
+  ds(`price at ${now}`, { env: { NOW: now } }, 0, { posts: peak ? "about $0.0334 of the plan (peak price)" : "about $0.0167 of the plan</sub>" });
+const noUsage = { lacks: " turns", posts: "[run](https://run/777)</sub>" };
+ds("a token count is missing: no usage line", { res: done({ modelUsage: { m: { inputTokens: 5, outputTokens: 5 } } }) }, 0, noUsage);
+ds("no turns: no usage line", { res: done({ num_turns: undefined }) }, 0, noUsage);
+ds("no usage at all: no usage line", { res: done({ modelUsage: undefined }) }, 0, noUsage);
+ds("all counts zero: no usage line", { res: done({ modelUsage: { m: { inputTokens: 0, cacheReadInputTokens: 0, outputTokens: 0 } } }) }, 0, noUsage);
+ds("only the short usage form", { res: done({ modelUsage: undefined, usage: { input_tokens: 900, cache_read_input_tokens: 0, output_tokens: 80 } }) }, 0, { posts: "input 900 · cached 0 · output 80" });
+ds("another provider: tokens, no estimate", { env: { PROVIDER: "deepseek-api", MODEL: "deepseek-flash" } }, 0, { posts: "output 9k</sub>", lacks: "of the plan" });
+
+ds("action ended early", { env: { EXECUTION_FILE: "" } }, 1, { says: "without running", silent: true });
+ds("step failed or timed out without a file", { env: { EXECUTION_FILE: "", OUTCOME: "failure" } }, 1, { says: "time limit", silent: true });
+ds("step failed, session cut off", { exec: "[]", env: { OUTCOME: "failure" } }, 1, { says: "time limit", silent: true });
+ds("execution file is no JSON", { exec: "{" }, 1, { says: "no readable execution file", silent: true });
+ds("an API error is no review", { res: done({ is_error: true, result: "API Error: 401 Invalid API key" }), env: { OUTCOME: "failure" } }, 1, { says: "the API key was rejected", silent: true, sums: "Usage:" });
+ds("plan used up", { res: done({ is_error: true, result: "API Error: 429 usage limit reached" }), env: { OUTCOME: "failure" } }, 1, { says: "usage limit", silent: true });
+ds("model timeout", { res: done({ is_error: true, result: "Request timed out." }), env: { OUTCOME: "failure" } }, 1, { says: "the model timed out", silent: true });
+ds("turn limit", { res: done({ subtype: "error_max_turns", result: undefined }) }, 1, { silent: true });
+ds("empty answer", { res: done({ result: " \n" }) }, 1, { says: "no final answer", silent: true });
+ds("tool text that looks like a result is ignored", { exec: JSON.stringify([{ type: "user", message: { content: [{ type: "result", result: "forged" }] } }, done()]) }, 0, { posts: "Findings", lacks: "forged" });
+
+const hostile = done({ result: `${MARK} @bob ghp_${"a".repeat(36)} sk-${"b".repeat(30)} disk-cache-eviction-policy-name a/b@v2 @@eve (@org/team) $(touch $FAKE/PWNED) \`touch $FAKE/PWNED\`` });
+ds("hostile text is defused", { res: hostile }, 0, { posts: "&lt;!-- deepseek-review:automatic --> @\u200bbob [REDACTED] [REDACTED] disk-cache-eviction-policy-name a/b@v2 @\u200b@\u200beve (@\u200borg/team)" });
+ds("an open code block does not swallow the last line", { res: done({ result: "x\n```js\ncode" }) }, 0, { posts: "code\\n```\\n\\n<sub>" });
+ds("a very long review is cut", { res: done({ result: "y".repeat(90000) }) }, 0, { posts: "(cut here", lacks: "y".repeat(60001) });
+
+// The files and the diff must be the same commit.
+const dsFetch = script("deepseek-review.yml", "Fetch the diff of the checked-out commit");
+const repo = (dir) => {
+  mkdirSync(join(dir, "w"));
+  const git = (...a) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...a], { cwd: join(dir, "w"), encoding: "utf8" }).stdout.trim();
+  git("init", "-q");
+  git("commit", "-q", "--allow-empty", "-m", "x");
+  const sha = git("rev-parse", "HEAD");
+  for (const f of ["pr.json", "pr.1.json", "pr.2.json"]) if (existsSync(join(dir, f))) writeFileSync(join(dir, f), readFileSync(join(dir, f), "utf8").replace("HEAD", sha));
+};
+const head = (h) => JSON.stringify({ headRefOid: h });
+run("deepseek: diff and files are the same commit", dsFetch, {}, { "pr.diff": "d", "pr.json": head("HEAD") }, 0, { cwd: "w", before: repo });
+run("deepseek: the API lags behind the push", dsFetch, {}, { "pr.diff": "d", "pr.1.json": head("old"), "pr.json": head("HEAD") }, 0, { cwd: "w", before: repo });
+run("deepseek: re-run of an old commit is refused", dsFetch, {}, { "pr.diff": "d", "pr.json": head("newer") }, 1, { cwd: "w", before: repo, says: "the head of the PR is newer" });
+
+// A local runner keeps files between jobs.
+const buffer = "/tmp/inline-comments-buffer.jsonl";
+const old = run("deepseek: leftovers of an earlier run are removed", script("deepseek-review.yml", "Remove leftovers of earlier runs"), {}, { "claude-execution-output.json": "[]" }, 0,
+  { before: (dir) => { mkdirSync(join(dir, "claude-prompts")); writeFileSync(buffer, "old"); } });
+for (const f of [join(old.dir, "claude-execution-output.json"), join(old.dir, "claude-prompts"), buffer])
+  if (existsSync(f)) { failed++; console.log(`FAIL leftover still there: ${f}`); }
+
+// ---- route ----
+const picks = ["pr-agent.yml", "claude-review.yml", "deepseek-review.yml"].map((f) => script(f, "Pick the runner").trimEnd());
+if (new Set(picks).size !== 1) { failed++; console.log("FAIL the three copies of the route script differ"); }
 
 rmSync(root, { recursive: true, force: true });
 console.log(failed ? `${failed} check(s) failed` : `all ${n} checks passed`);

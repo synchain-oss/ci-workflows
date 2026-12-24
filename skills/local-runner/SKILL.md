@@ -5,7 +5,7 @@ description: 本机 Docker 里的 GitHub Actions 自托管 runner，给私有仓
 
 # local-runner：本机 Docker runner（私有仓库的 AI review）
 
-私有仓库调用中央 workflow（`Synchain-oss/ci-workflows` 的 `pr-agent.yml`、`claude-review.yml`）时写了
+私有仓库调用中央 workflow（`Synchain-oss/ci-workflows` 的 `pr-agent.yml`、`claude-review.yml`、`deepseek-review.yml`）时写了
 `runner: auto`，每次 PR 事件先跑一个几秒钟的 `route` job：GitHub 上能看到本机 runner 在线，review 就交给本机跑
 （不花 Actions 分钟）；看不到时 Haiku / Opus 改用 GitHub 的 runner（花钱），DeepSeek（`fallback: skip`）直接不跑。
 route 查不了 runner 状态时（`RUNNER_STATUS_TOKEN` 没设、过期，或 GitHub API 出错），三个 review 都在 GitHub 的 runner 上跑（花钱），
@@ -64,7 +64,7 @@ job（跑 `prune`）；token 已经过期；14 天内过期；配置里的私有
 ## 第一次安装（用户做一次，agent 不要替用户建 token）
 
 1. **配置**：照 `<skill>/runners.example.json` 写 `~/.synchain-runner/runners.json`，只列**私有**仓库；
-   `count` 是这个仓库的 runner 数，一次 push 会同时来 3 个 review，忙的仓库给 3–4 个。
+   `count` 是这个仓库的 runner 数，一次 push 会同时来 3 个 review（自动跑 deepseek-review 的仓库是 4 个），忙的仓库给 3–4 个。
    这个文件含私有仓库名，**不要提交到任何仓库**。
 2. **route 用的 token**：每个账号一个 fine-grained personal access token：Resource owner 选该账号，
    Repository access 只选配置里的私有仓库，Permissions 只给 Repository → **Administration: Read-only**。

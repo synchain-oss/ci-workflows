@@ -9,13 +9,14 @@ and the review prompt skeleton live here, so a fix lands everywhere at once.
 | `workflow-lint.yml` | Static checks for the caller's workflows: [actionlint](https://github.com/rhysd/actionlint) (with shellcheck) and [zizmor](https://docs.zizmor.sh/) (security), pinned binaries, offline. | `pull_request` / `push` on `.github/**` |
 | `pr-agent.yml` | [pr-agent](https://github.com/The-PR-Agent/pr-agent) describe / review. Provider `opencode-go` (DeepSeek V4.1 Flash via OpenCode Go), `deepseek-api` (DeepSeek's own API) or `anthropic` (Claude Haiku 5.5 on API credit). | `pull_request` |
 | `claude-review.yml` | Claude Code review on the owner's Claude subscription, no shell, inline comments + one tracking comment. | `pull_request` |
-| `deepseek-review.yml` | The same review on a DeepSeek model, for when the Claude quota is used up. | `workflow_dispatch` only |
+| `deepseek-review.yml` | The same review on a DeepSeek model, without inline comments. On PR events it keeps one comment per PR up to date; started by hand (e.g. when the Claude quota is used up) it posts a new one. | `pull_request` and / or `workflow_dispatch` |
 | `bump-pr-agent.yml` | Weekly: when a new pr-agent image is released and its provenance verifies, opens an issue naming the `pr-agent.yml` line to change (the maintainer opens the PR by hand); opens or updates a `bump-pr-agent failed` issue when a run fails. | this repo only |
 
 ## Policy (defaults)
 
 - **PR into `dev`**: pr-agent (`opencode-go`) + claude-review.
 - **Any other PR** (feature branches, aggregation PRs, ...): claude-review.
+- deepseek-review runs by hand, or on every PR in a repository that opts in with a `pull_request` trigger.
 - **Promotion PRs** (`dev`/`stage`/`staging` into `stage`/`staging`/`prod`/`main`): no AI review.
 - Repos that also run the Claude-credit pr-agent (`provider: anthropic`, all bases) mark
   `dev` as `secondary_on_bases`: there it skips `/describe` and posts its review as
@@ -74,11 +75,13 @@ jobs:
       claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
 ```
 
-`.github/workflows/deepseek-review.yml` (manual only)
+`.github/workflows/deepseek-review.yml` (leave out `pull_request` for a manual-only caller)
 
 ```yaml
 name: DeepSeek PR Review
 on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
     inputs:
       pr_number: { description: PR number, required: true, type: string }
@@ -88,13 +91,29 @@ jobs:
     permissions: { contents: read, pull-requests: write, issues: write }
     uses: Synchain-oss/ci-workflows/.github/workflows/deepseek-review.yml@v2
     with:
-      pr_number: ${{ inputs.pr_number }}
+      pr_number: ${{ inputs.pr_number }}   # by hand only; PR events use the event's PR
       provider: opencode-go
       focus: |
         - 正确性与回归风险
     secrets:
       api_key: ${{ secrets.OPENCODE_GO_API_KEY_FOR_REVIEW }}
 ```
+
+How `deepseek-review.yml` behaves on PR events (added after `v2.3.0`; until the next release a
+caller has to pin the commit SHA to get it):
+
+- It skips drafts, forks, promotions, bot-authored PRs and bot pushes.
+- One comment per PR, edited on every push. It is found by the hidden mark
+  `<!-- deepseek-review:automatic -->` on its first line and its author `github-actions[bot]`.
+  The comment names the reviewed commit; the run summary of each push keeps that push's review.
+  A push whose review fails leaves the older review in place, and the check is red.
+- The files and the diff are always the same commit. Re-running a run of an older push is therefore
+  red ("the head of the PR is ..."): re-run the newest one.
+- The review step stops after 15 minutes (40 by hand). Earlier automatic runs took up to 6.
+- The last line of the comment, also in the summary, shows turns and tokens: input that was not
+  cached, cached input, output. For `deepseek-v4.1-flash` on `opencode-go` it adds an estimate of
+  the plan usage at $0.15 / $0.003 / $0.60 per million tokens, doubled Mon-Fri 01:00-04:00 and
+  06:00-10:00 UTC. The line is left out when a number is missing.
 
 ### What the colour of a review check means (from `v2.3.0`)
 
@@ -209,6 +228,7 @@ runner with the label `synchain-local` is online for the repository:
 |---|---|---|---|
 | `pr-agent.yml` | local runner | `fallback: github` → ubuntu-latest; `fallback: skip` → no review | ubuntu-latest, error annotation |
 | `claude-review.yml` | local runner | `fallback: github` → ubuntu-slim; `fallback: skip` → no review | ubuntu-slim, error annotation |
+| `deepseek-review.yml` | local runner | `fallback: github` → ubuntu-latest; `fallback: skip` → no review (started by hand: ubuntu-latest) | ubuntu-latest, error annotation |
 
 - The default stays `runner: github`, so callers that do not opt in skip the `route` job
   (PRs show a skipped `<caller> / route` check; the main job's check name is unchanged).
@@ -275,7 +295,7 @@ which shows as skipped unless it opts in.
 
 Tags `v*` can only be created, moved or deleted by organization admins (ruleset).
 
-The pr-agent and claude-review step summaries record `job.workflow_sha`, so a caller on
+The step summaries of the three review workflows record `job.workflow_sha`, so a caller on
 `@v2` can tell which version ran. For a ref that is an annotated tag (`@v2`, `@v2.N.M`)
 GitHub reports the tag object's SHA, not the commit; `git rev-parse <sha>^{commit}` in a
 clone (or `gh api repos/Synchain-oss/ci-workflows/git/tags/<sha> --jq .object.sha`) gives
