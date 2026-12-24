@@ -476,11 +476,12 @@ jobs:
           fi
 
           # The text is posted under the Actions bot's name, so: keep tokens out, ping nobody, and
-          # allow no hidden mark (ours or pr-agent's). Same rules as in claude-review.yml.
+          # allow no hidden mark (ours or pr-agent's). As in claude-review.yml, except that an "@"
+          # inside a word (owner/repo@sha) pings nobody and stays as it is, so it can be copied.
           jq -r '
             (.result | strings)
             | gsub("(ghp|gho|ghs|ghr|ghu)_[A-Za-z0-9_.-]{20,}|github_pat_[A-Za-z0-9_]{20,}|\\bsk-[A-Za-z0-9_-]{20,}|(AKIA|ASIA)[A-Z0-9]{16}|xox[abpsr]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{10,}\\.eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}"; "[REDACTED]")
-            | gsub("<!--"; "&lt;!--") | gsub("@"; "@\u200b")
+            | gsub("<!--"; "&lt;!--") | gsub("(?<![A-Za-z0-9_])@"; "@\u200b")
             | if length > 60000 then .[0:60000] + "\n\n(cut here: longer than a GitHub comment can be)" else . end' "$tmp/result.json" > "$tmp/text"
           grep -q '[^[:space:]]' "$tmp/text" || bad "the model produced no final answer"
 
