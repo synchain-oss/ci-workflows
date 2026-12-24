@@ -1,24 +1,31 @@
-name: deepseek-review (reusable, manual)
+name: deepseek-review (reusable)
 
-# Emergency fallback for claude-review when the Claude subscription quota is used up:
-# the same shell-less review, run by Claude Code against a DeepSeek model.
-# Callers expose it ONLY through workflow_dispatch (Actions tab -> Run workflow -> PR
-# number), so it never runs on its own.
+# The same shell-less review as claude-review, run by Claude Code against a DeepSeek model.
+# Two ways to run it; a caller may have either trigger or both:
 #
-# Differences from claude-review, all forced by workflow_dispatch not being a PR event:
-# - no tracking comment and no inline-comment tool (the action only adds them in PR
-#   contexts); the review text is the model's final answer, posted as one PR comment by
-#   a plain shell step after the model has finished;
+#   pull_request       automatic, with the skip rules of claude-review.yml and pr-agent.yml (no
+#                      drafts, forks, bots, promotions). One comment per PR, found by a hidden
+#                      mark and edited on every push; older rounds stay in the run summaries.
+#   workflow_dispatch  by hand for one PR number (Actions tab -> Run workflow), e.g. when the
+#                      Claude subscription quota is used up. Every run posts a new comment.
+#
+# Differences from claude-review:
+# - no tracking comment and no inline-comment tool: the review text is the model's final
+#   answer, posted by a plain shell step after the model has finished. So the model itself has
+#   no way to write to GitHub, on either trigger;
 # - the PR head is checked out explicitly, and cross-repo (fork) PRs are refused;
-# - the action does not restore CLAUDE.md / .claude/ / .mcp.json from the base branch
-#   outside PR events, so the prepare step does it.
+# - the prepare step restores CLAUDE.md / .claude/ / .mcp.json from the base branch, because
+#   the action does that only in PR events.
+# A run without a review is red and names the cause. Do not make the check required: a provider
+# outage would then block every merge.
 
 on:
   workflow_call:
     inputs:
       pr_number:
+        description: workflow_dispatch only. PR events take the number from the event and ignore this.
         type: string
-        required: true
+        default: ""
       provider:
         description: "opencode-go | deepseek-api"
         type: string
@@ -34,21 +41,194 @@ on:
       extra_prompt:
         type: string
         default: ""
+      promotion_heads:
+        description: PR events only. JSON list. A PR from one of these heads into a promotion base is a promotion and is skipped.
+        type: string
+        default: '["dev", "stage", "staging"]'
+      promotion_bases:
+        type: string
+        default: '["stage", "staging", "prod", "main"]'
+      runner:
+        description: >-
+          github = GitHub-hosted ubuntu-latest (default). auto = the owner's local self-hosted
+          runner (skills/local-runner/SKILL.md) when one carrying local_label is online, else
+          `fallback` (ubuntu-latest when the status cannot be checked). local = always the local
+          runner, no online check and no token needed (the job waits up to 24 h for one). A
+          public repository always runs on GitHub-hosted runners (free), whatever runner and
+          fallback say.
+        type: string
+        default: github
+      fallback:
+        description: >-
+          runner: auto, private repositories, when the check shows no local runner online.
+          github = run on ubuntu-latest; skip = do not run (PR events only: a run started by hand
+          then uses ubuntu-latest). When the check cannot run (runner_status_token missing or
+          failing) the review runs on ubuntu-latest either way.
+        type: string
+        default: github
+      local_label:
+        description: Custom label of the local runners (they also carry self-hosted and Linux).
+        type: string
+        default: synchain-local
     secrets:
       api_key:
         required: true
+      runner_status_token:
+        description: >-
+          runner: auto only. Fine-grained token with Administration read-only on the caller
+          repository (GITHUB_TOKEN cannot list a repository's runners). Missing or failing:
+          the review runs on ubuntu-latest, also with fallback: skip, and the run gets an
+          error annotation.
+        required: false
 
 permissions: {}
 
 jobs:
-  review:
+  # runner: auto | local only; the same job as in claude-review.yml (see the comments there).
+  # Its `if` repeats the review job's conditions: keep them in step.
+  route:
+    if: >-
+      inputs.runner != 'github' &&
+      github.event_name != 'pull_request_target' &&
+      (
+        github.event_name != 'pull_request' ||
+        (
+          github.event.pull_request.draft == false &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.actor != 'dependabot[bot]' &&
+          github.event.pull_request.user.type != 'Bot' &&
+          github.event.sender.type != 'Bot' &&
+          !(
+            contains(fromJSON(inputs.promotion_heads), github.event.pull_request.head.ref) &&
+            contains(fromJSON(inputs.promotion_bases), github.event.pull_request.base.ref)
+          )
+        )
+      )
     concurrency:
-      group: deepseek-review-${{ github.repository }}-${{ inputs.pr_number }}
+      group: deepseek-review-route-${{ github.event_name }}-${{ github.repository }}-${{ github.event.pull_request.number || inputs.pr_number }}
       cancel-in-progress: true
-    # DeepSeek through Claude Code is slower than Claude; ubuntu-slim's hard 15-minute cap
-    # would cut reviews off. This only runs by hand, so the bigger runner costs little.
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      run: ${{ steps.pick.outputs.run }}
+      runs_on: ${{ steps.pick.outputs.runs_on }}
+    steps:
+      - name: Pick the runner
+        id: pick
+        shell: bash
+        env:
+          RUNNER_MODE: ${{ inputs.runner }}
+          # Somebody who starts a review by hand wants it: never skip then.
+          FALLBACK: ${{ github.event_name == 'pull_request' && inputs.fallback || 'github' }}
+          LOCAL_LABEL: ${{ inputs.local_label }}
+          HOSTED: ubuntu-latest
+          PRIVATE: ${{ github.event.repository.private }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ secrets.runner_status_token }}
+        # The same script is in pr-agent.yml and claude-review.yml: change all three. It never
+        # fails. When the status check cannot run (no token, API error) the review runs on
+        # GitHub-hosted runners, also with fallback: skip, and the run gets an error annotation;
+        # only "checked, nothing online" uses the fallback. A bad runner / local_label value uses
+        # the fallback too.
+        run: |
+          set -uo pipefail
+          case "$FALLBACK" in
+            github|skip) ;;
+            *) echo "::error::fallback must be github or skip, got '$FALLBACK'; using github"; FALLBACK=github ;;
+          esac
+          where=fallback
+          public=0
+          if [ "$PRIVATE" != true ]; then
+            public=1
+            echo "::notice::public repository: runs on GitHub-hosted runners (free); the local runner is for private repositories only"
+          elif [ "$RUNNER_MODE" != auto ] && [ "$RUNNER_MODE" != local ]; then
+            echo "::error::runner must be github, auto or local, got '$RUNNER_MODE'; using the fallback"
+          elif ! [[ "$LOCAL_LABEL" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "::error::local_label '$LOCAL_LABEL' is not a plain label; using the fallback"
+          elif [ "$RUNNER_MODE" = local ]; then
+            where=local
+            echo "runner: local, without an online check (the job waits for a local runner)"
+          elif [ -z "${GH_TOKEN:-}" ]; then
+            where=unknown
+            why="runner_status_token is not set"
+          elif ! labels=$(gh api --paginate "repos/$REPO/actions/runners?per_page=100" \
+                  --jq '.runners[] | select(.status == "online") | [.labels[].name | ascii_downcase] | join(",")' 2>&1); then
+            where=unknown
+            why="the runners API call failed: ${labels//$'\n'/ }"
+          else
+            want=$(printf '%s' "$LOCAL_LABEL" | tr '[:upper:]' '[:lower:]')
+            online=0
+            while IFS= read -r line; do
+              case ",$line," in *",$want,"*) online=$((online + 1)) ;; esac
+            done <<< "$labels"
+            if [ "$online" -gt 0 ]; then
+              where=local
+              echo "$online local runner(s) with label $LOCAL_LABEL online"
+            else
+              echo "no local runner with label $LOCAL_LABEL online"
+            fi
+          fi
+          if [ "$public" = 1 ]; then
+            where="github (public repository)"
+            run=true
+            runs_on="\"$HOSTED\""
+          elif [ "$where" = local ]; then
+            run=true
+            runs_on=$(printf '["self-hosted","Linux","%s"]' "$LOCAL_LABEL")
+          elif [ "$where" = unknown ]; then
+            # Not knowing is not "nothing online": even with fallback: skip the review runs, on
+            # a GitHub-hosted runner, and the error asks for a new token.
+            where="github (runner status unknown)"
+            run=true
+            runs_on="\"$HOSTED\""
+            echo "::error::could not check the local runner status, so this review runs on a GitHub-hosted runner. Set or renew the RUNNER_STATUS_TOKEN secret (fine-grained, Administration read-only on this repository; skills/local-runner/SKILL.md). Cause: $why"
+          elif [ "$FALLBACK" = skip ]; then
+            run=false
+            runs_on="\"$HOSTED\""
+            echo "::notice::local runner not available and fallback is skip: this review does not run"
+          else
+            run=true
+            runs_on="\"$HOSTED\""
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "runs_on=$runs_on" >> "$GITHUB_OUTPUT"
+          echo "runner: $where -> run=$run runs-on=$runs_on" >> "$GITHUB_STEP_SUMMARY"
+          echo "runner: $where -> run=$run runs-on=$runs_on"
+
+  review:
+    needs: route
+    # Events other than pull_request (workflow_dispatch) are always let through; fork PRs are
+    # refused for them in the first step. !cancelled() lets it run when route was skipped
+    # (runner: github).
+    if: >-
+      !cancelled() &&
+      (inputs.runner == 'github' || needs.route.outputs.run == 'true') &&
+      github.event_name != 'pull_request_target' &&
+      (
+        github.event_name != 'pull_request' ||
+        (
+          github.event.pull_request.draft == false &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.actor != 'dependabot[bot]' &&
+          github.event.pull_request.user.type != 'Bot' &&
+          github.event.sender.type != 'Bot' &&
+          !(
+            contains(fromJSON(inputs.promotion_heads), github.event.pull_request.head.ref) &&
+            contains(fromJSON(inputs.promotion_bases), github.event.pull_request.base.ref)
+          )
+        )
+      )
+    # A push cancels the review of the older push, but not a run started by hand.
+    concurrency:
+      group: deepseek-review-${{ github.event_name }}-${{ github.repository }}-${{ github.event.pull_request.number || inputs.pr_number }}
+      cancel-in-progress: true
+    # Not ubuntu-slim: its hard 15-minute cap would leave no time to report a slow review.
+    # ubuntu-latest, or the local runner that route picked (runner: auto).
+    runs-on: ${{ fromJSON(needs.route.outputs.runs_on || '"ubuntu-latest"') }}
+    # PR events: earlier automatic runs took 4 to 6 minutes at most. The review step has its own,
+    # shorter limit, so a hang ends as a red run with a cause instead of a cancelled job.
+    timeout-minutes: ${{ github.event_name == 'pull_request' && 20 || 45 }}
     permissions:
       contents: read
       pull-requests: write
@@ -56,6 +236,9 @@ jobs:
     # The action re-exports these from ${{ env.* }}, so they must be job-level env.
     env:
       API_TIMEOUT_MS: "900000"
+      # A local runner keeps ~/.claude between jobs: never load notes of an earlier session.
+      CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1"
+      PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr_number }}
       ANTHROPIC_BASE_URL: ${{ inputs.provider == 'deepseek-api' && 'https://api.deepseek.com/anthropic' || 'https://opencode.ai/zen/go' }}
       ANTHROPIC_MODEL: ${{ inputs.model != '' && inputs.model || (inputs.provider == 'deepseek-api' && 'deepseek-flash' || 'deepseek-v4.1-flash') }}
       ANTHROPIC_DEFAULT_OPUS_MODEL: ${{ inputs.model != '' && inputs.model || (inputs.provider == 'deepseek-api' && 'deepseek-flash' || 'deepseek-v4.1-flash') }}
@@ -68,23 +251,40 @@ jobs:
       - name: Check inputs and PR
         env:
           GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ inputs.pr_number }}
+          EVENT: ${{ github.event_name }}
           PROVIDER: ${{ inputs.provider }}
           REPO: ${{ github.repository }}
+          HAS_KEY: ${{ secrets.api_key != '' }}
+          # See claude-review.yml: which commit of this file ran.
+          CENTRAL_REF: ${{ job.workflow_ref }}
+          CENTRAL_SHA: ${{ job.workflow_sha }}
         run: |
           set -euo pipefail
+          {
+            echo "### deepseek-review"
+            echo "central workflow: \`${CENTRAL_SHA:-unknown}\` (${CENTRAL_REF:-unknown})"
+          } >> "$GITHUB_STEP_SUMMARY"
+          [ "$HAS_KEY" = true ] || { echo "::error title=No review (DeepSeek)::the api_key secret is empty: no review is possible. Set the secret that the caller passes as api_key"; exit 1; }
           case "$PROVIDER" in opencode-go|deepseek-api) ;; *)
             echo "::error::unknown provider '$PROVIDER' (expected opencode-go or deepseek-api)"; exit 1 ;;
           esac
           [[ "$PR_NUMBER" =~ ^[0-9]+$ ]] || { echo "::error::pr_number must be a number"; exit 1; }
           read -r cross state < <(gh pr view "$PR_NUMBER" -R "$REPO" --json isCrossRepository,state --jq '"\(.isCrossRepository) \(.state)"')
           [ "$cross" = false ] || { echo "::error::PR #$PR_NUMBER comes from a fork; not reviewed with repo secrets"; exit 1; }
-          [ "$state" = OPEN ] || { echo "::error::PR #$PR_NUMBER is $state"; exit 1; }
+          [ "$EVENT" = pull_request ] || [ "$state" = OPEN ] || { echo "::error::PR #$PR_NUMBER is $state"; exit 1; }
+
+      # A local runner is not a fresh machine. claude-code-action hands out an execution file it
+      # finds in RUNNER_TEMP when its own session never started, so an old one would be posted as
+      # this PR's review; the /tmp buffer is the file that really did repeat old comments.
+      - name: Remove leftovers of earlier runs
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/claude-execution-output.json" "$RUNNER_TEMP/claude-prompts" /tmp/inline-comments-buffer.jsonl
 
       - name: Checkout PR head
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: refs/pull/${{ inputs.pr_number }}/head
+          ref: ${{ github.event.pull_request.head.sha || format('refs/pull/{0}/head', inputs.pr_number) }}
           fetch-depth: 1
           persist-credentials: false
 
@@ -92,7 +292,6 @@ jobs:
       - name: Prepare PR context for the reviewer
         env:
           GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ inputs.pr_number }}
           REPO: ${{ github.repository }}
         run: |
           set -o pipefail
@@ -111,6 +310,7 @@ jobs:
           # workflow_dispatch gets the PR head's copies, so hooks in .claude/settings.json or
           # servers in .mcp.json would run with the API key in the environment. Same list and
           # method as the action: delete the PR's copies, then check out the base branch's.
+          # In PR events the action repeats this, which changes nothing.
           # Re-check the list (SENSITIVE_PATHS) on every action upgrade.
           base=$(gh pr view "$PR_NUMBER" -R "$REPO" --json baseRefName --jq .baseRefName)
           git check-ref-format --branch "$base" > /dev/null
@@ -125,19 +325,45 @@ jobs:
           else
             echo "::warning::could not fetch base branch $base; reviewing without CLAUDE.md / .claude/"
           fi
+
+      # The diff comes from the API and the files from the checkout. Both must be the same commit:
+      # re-running an old run, or a push in between, would otherwise mix two versions, and the
+      # comment would name the wrong one.
+      - name: Fetch the diff of the checked-out commit
+        id: context
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          sha=$(git rev-parse HEAD)
           rm -rf .ot-review
           mkdir .ot-review
-          if ! gh pr diff "$PR_NUMBER" -R "$REPO" > .ot-review/pr.diff; then
-            echo "full diff unavailable; per-file patches only" > .ot-review/DIFF_PARTIAL
-            gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/files?per_page=100" \
-              --jq '.[] | "diff --git a/\(.filename) b/\(.filename)\n# status: \(.status), +\(.additions) -\(.deletions)\n\(.patch // "# (patch omitted by GitHub: file too large or binary)")"' \
-              > .ot-review/pr.diff
+          for i in 1 2 3; do
+            rm -f .ot-review/DIFF_PARTIAL
+            if ! gh pr diff "$PR_NUMBER" -R "$REPO" > .ot-review/pr.diff; then
+              echo "full diff unavailable; per-file patches only" > .ot-review/DIFF_PARTIAL
+              gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/files?per_page=100" \
+                --jq '.[] | "diff --git a/\(.filename) b/\(.filename)\n# status: \(.status), +\(.additions) -\(.deletions)\n\(.patch // "# (patch omitted by GitHub: file too large or binary)")"' \
+                > .ot-review/pr.diff
+            fi
+            gh pr view "$PR_NUMBER" -R "$REPO" --json number,title,body,baseRefName,headRefName,headRefOid,commits,files > .ot-review/pr.json
+            head=$(jq -r .headRefOid .ot-review/pr.json)
+            [ "$head" != "$sha" ] || break
+            # The API can lag a few seconds behind a push.
+            [ "$i" = 3 ] || sleep "${CHECK_SLEEP:-5}"
+          done
+          if [ "$head" != "$sha" ]; then
+            echo "**Review NOT delivered:** checked out $sha, but the head of the PR is $head." >> "$GITHUB_STEP_SUMMARY"
+            echo "::error title=No review (DeepSeek)::checked out $sha, but the head of the PR is $head. The run for that commit reviews it."
+            exit 1
           fi
-          gh pr view "$PR_NUMBER" -R "$REPO" --json number,title,body,baseRefName,headRefName,headRefOid,commits,files > .ot-review/pr.json
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
           wc -c .ot-review/*
 
       - name: DeepSeek PR review
         id: review
+        timeout-minutes: ${{ github.event_name == 'pull_request' && 15 || 40 }}
         uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         with:
           anthropic_api_key: ${{ secrets.api_key }}
@@ -148,7 +374,7 @@ jobs:
           # extra_prompt stays last (see claude-review.yml).
           prompt: |
             REPO: ${{ github.repository }}
-            PR NUMBER: ${{ inputs.pr_number }}
+            PR NUMBER: ${{ github.event.pull_request.number || inputs.pr_number }}
 
             审查这个 pull request,用**中文**给出简洁、可执行的反馈。
 
@@ -174,29 +400,128 @@ jobs:
             --allowedTools "Read,Glob,Grep"
             --disallowedTools "Bash,Edit,MultiEdit,Write,NotebookEdit,WebFetch,WebSearch,Agent,Task,RemoteTrigger,CronCreate,CronDelete,CronList,PushNotification,SendMessage,ScheduleWakeup,Monitor,Workflow,Skill,DesignSync,EnterWorktree,ExitWorktree,Read(./.git/**),Read(//home/runner/work/**/.git/**),Read(//proc/**),Read(//sys/**),Read(//run/**),Read(//var/run/**),Read(//tmp/**),Read(//etc/**),Read(//home/runner/work/_temp/**),Read(//home/runner/actions-runner/**),Read(//home/runner/.*/**),Read(//home/runner/.*),Read(//github/**)"
 
+      # Green only when this run's review is on the PR. The execution file is untrusted (it holds
+      # model output and tool results): only jq reads it, and it is never printed.
       - name: Post review comment
         # Also without an execution file: the action can end early and green, with no review.
         if: ${{ !cancelled() && steps.review.outcome != 'skipped' }}
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ inputs.pr_number }}
           REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          OUTCOME: ${{ steps.review.outcome }}
           EXECUTION_FILE: ${{ steps.review.outputs.execution_file }}
+          HEAD_SHA: ${{ steps.context.outputs.sha }}
+          PROVIDER: ${{ inputs.provider }}
           MODEL: ${{ env.ANTHROPIC_MODEL }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          # First line of the comment that PR events keep up to date. Not one of pr-agent's marks.
+          MARK: "<!-- deepseek-review:automatic -->"
         run: |
           set -euo pipefail
-          [ -n "$EXECUTION_FILE" ] && [ -f "$EXECUTION_FILE" ] || { echo "::error::the action ended without running a review"; exit 1; }
-          result=$(jq -r '[.[] | select(.type == "result")] | last | .result // empty' "$EXECUTION_FILE")
-          if [ -z "$result" ]; then
-            echo "::error::the model produced no final answer; see the run log"
+          tmp=$(mktemp -d "${RUNNER_TEMP:-/tmp}/review-post.XXXXXX")
+          trap 'rm -rf "$tmp"' EXIT
+          bad() {
+            echo "**Review NOT delivered:** $1" >> "$GITHUB_STEP_SUMMARY"
+            echo "::error title=No review (DeepSeek)::$1. Re-run all jobs of this run to try again (a new billed review)."
             exit 1
+          }
+          if [ -z "${EXECUTION_FILE:-}" ] || [ ! -f "$EXECUTION_FILE" ]; then
+            [ "$OUTCOME" = success ] || bad "the review step failed or hit its time limit before the model finished"
+            bad "the action ended without running a review"
           fi
-          {
-            echo "### DeepSeek PR review (\`$MODEL\`, manual run)"
-            echo
-            printf '%s\n' "$result"
-            echo
-            echo "<sub>[run]($RUN_URL)</sub>"
-          } > "$RUNNER_TEMP/review.md"
-          gh pr comment "$PR_NUMBER" -R "$REPO" --body-file "$RUNNER_TEMP/review.md"
+          jq '[.[] | objects | select(.type == "result")] | last // {}' "$EXECUTION_FILE" > "$tmp/result.json" \
+            || bad "the action left no readable execution file"
+
+          # Usage, also for a failed review (it is billed too). total_cost_usd is not used: it
+          # assumes Claude prices. The estimate uses the OpenCode Go prices of DeepSeek V4.1 Flash
+          # per million tokens, which double Mon-Fri 01:00-04:00 and 06:00-10:00 UTC (judged by
+          # the time the review ended). Any missing number: no usage line.
+          factor=1
+          read -r day hour < <(date -u -d "${NOW:-now}" '+%u %-H')
+          if [ "$day" -le 5 ] && { { [ "$hour" -ge 1 ] && [ "$hour" -lt 4 ]; } || { [ "$hour" -ge 6 ] && [ "$hour" -lt 10 ]; }; }; then factor=2; fi
+          priced=false
+          if [ "$PROVIDER" = opencode-go ] && [ "$MODEL" = deepseek-v4.1-flash ]; then priced=true; fi
+          usage=$(jq -r --argjson factor "$factor" --argjson priced "$priced" '
+            def tokens($in; $new; $cached; $out):
+              if all($in, $new, $cached, $out; type == "number" and . >= 0) then {in: ($in + $new), $cached, $out} else null end;
+            def short:
+              if . >= 1000000 then "\((. / 10000 | round) / 100)M" elif . >= 1000 then "\((. / 100 | round) / 10)k" else "\(.)" end;
+            .num_turns as $turns
+            # modelUsage covers every model call of the session; usage is the older, shorter form.
+            | [ .modelUsage | objects | .[] | tokens(.inputTokens?; .cacheCreationInputTokens? // 0; .cacheReadInputTokens?; .outputTokens?) ] as $models
+            | (if ($models | length) > 0 then
+                 if any($models[]; . == null) then null
+                 else {in: ($models | map(.in) | add), cached: ($models | map(.cached) | add), out: ($models | map(.out) | add)} end
+               else (.usage | objects | tokens(.input_tokens; .cache_creation_input_tokens // 0; .cache_read_input_tokens; .output_tokens)) // null end) as $t
+            | if ($turns | type) != "number" or $t == null or ($t | .in + .cached + .out) == 0 then empty else
+                "\($turns) turns · input \($t.in | short) · cached \($t.cached | short) · output \($t.out | short)"
+                + (if $priced then
+                     " · about $\((($t.in * 0.15 + $t.cached * 0.003 + $t.out * 0.60) / 1000000 * $factor * 10000 | round) / 10000) of the plan"
+                     + (if $factor == 2 then " (peak price)" else "" end)
+                   else "" end)
+              end' "$tmp/result.json") || usage=
+          if [ -n "$usage" ]; then echo "Usage: $usage" >> "$GITHUB_STEP_SUMMARY"; fi
+
+          # A failed session can still carry a result text, such as "API Error: 401 ...": that is
+          # no review. Fixed texts only; the message itself is never copied into an annotation.
+          if [ "$OUTCOME" != success ] || ! jq -e '.subtype == "success" and .is_error != true' "$tmp/result.json" > /dev/null; then
+            jq -r 'if .is_error == true or .subtype != "success" then [.api_error_status, .result, .errors] | tostring else "" end' "$tmp/result.json" > "$tmp/error"
+            if grep -qiE '\b(401|403)\b|invalid.{0,20}key|authenticat' "$tmp/error"; then why="the API key was rejected"
+            elif grep -qiE '\b429\b|rate.?limit|usage limit|quota' "$tmp/error"; then why="the plan's usage limit or a rate limit was hit"
+            elif grep -qiE 'time.?out|timed out' "$tmp/error"; then why="the model timed out"
+            else why="the review step failed or hit its time limit; see its log"; fi
+            bad "$why"
+          fi
+
+          # The text is posted under the Actions bot's name, so: keep tokens out, ping nobody, and
+          # allow no hidden mark (ours or pr-agent's). Same rules as in claude-review.yml.
+          jq -r '
+            (.result | strings)
+            | gsub("(ghp|gho|ghs|ghr|ghu)_[A-Za-z0-9_.-]{20,}|github_pat_[A-Za-z0-9_]{20,}|\\bsk-[A-Za-z0-9_-]{20,}|(AKIA|ASIA)[A-Z0-9]{16}|xox[abpsr]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{10,}\\.eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}"; "[REDACTED]")
+            | gsub("<!--"; "&lt;!--") | gsub("@"; "@\u200b")
+            | if length > 60000 then .[0:60000] + "\n\n(cut here: longer than a GitHub comment can be)" else . end' "$tmp/result.json" > "$tmp/text"
+          grep -q '[^[:space:]]' "$tmp/text" || bad "the model produced no final answer"
+
+          jq -n --rawfile text "$tmp/text" --arg model "$MODEL" --arg sha "$HEAD_SHA" --arg url "$RUN_URL" --arg usage "$usage" --arg event "$EVENT" --arg mark "$MARK" '
+            ($event == "pull_request") as $auto
+            | ($text | rtrimstr("\n")) as $text
+            # A code block the model left open would swallow the last line.
+            | ([$text | split("\n")[] | select(test("^ {0,3}```"))] | length % 2 == 1) as $open
+            | (if $auto then $mark + "\n" else "" end)
+              + "### DeepSeek PR review (`" + $model + "`" + (if $auto then "" else ", manual run" end) + ")\n\n"
+              + "Reviewed commit: " + $sha + "\n\n"
+              + $text + (if $open then "\n```" else "" end)
+              + "\n\n<sub>[run](" + $url + ")" + (if $usage == "" then "" else " · " + $usage end) + "</sub>"
+            | {body: .}' > "$tmp/comment.json"
+          # In the summary first: it keeps every round, and the text survives a failed post.
+          { echo; jq -r .body "$tmp/comment.json"; echo; } >> "$GITHUB_STEP_SUMMARY"
+
+          # PR events edit their own comment (the mark is the first line and the Actions bot wrote
+          # it), found anew on every try, so a retry never posts twice. Manual runs always post a
+          # new one, once.
+          deliver() {
+            local id=
+            if [ "$EVENT" = pull_request ]; then
+              gh api --paginate "repos/$REPO/issues/$PR_NUMBER/comments?per_page=100" > "$tmp/pages.json" || return 1
+              id=$(jq -rs --arg mark "$MARK" '
+                [add // [] | .[] | select(.user.login == "github-actions[bot]" and ((.body // "") | startswith($mark)))]
+                | first | .id // ""' "$tmp/pages.json") || return 1
+            fi
+            if [ -n "$id" ]; then
+              gh api -X PATCH "repos/$REPO/issues/comments/$id" --input "$tmp/comment.json" > "$tmp/posted.json"
+            else
+              gh api -X POST "repos/$REPO/issues/$PR_NUMBER/comments" --input "$tmp/comment.json" > "$tmp/posted.json"
+            fi
+          }
+          tries=1
+          [ "$EVENT" != pull_request ] || tries=3
+          for ((i = 1; ; i++)); do
+            if deliver; then break; fi
+            [ "$i" -lt "$tries" ] || bad "GitHub did not accept the review comment; the review text is in the run summary"
+            sleep "${CHECK_SLEEP:-5}"
+          done
+          url=$(jq -r '.html_url // ""' "$tmp/posted.json")
+          echo "**Review delivered:** $url" >> "$GITHUB_STEP_SUMMARY"
+          echo "review delivered: $url"

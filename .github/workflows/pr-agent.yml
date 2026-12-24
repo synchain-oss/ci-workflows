@@ -190,8 +190,8 @@ jobs:
           PRIVATE: ${{ github.event.repository.private }}
           REPO: ${{ github.repository }}
           GH_TOKEN: ${{ secrets.runner_status_token }}
-        # The same script is in claude-review.yml: change both. It never fails. When the status
-        # check cannot run (no token, API error) the review runs on GitHub-hosted runners, also
+        # The same script is in claude-review.yml and deepseek-review.yml: change all three. It never
+        # fails. When the status check cannot run (no token, API error) the review runs on GitHub-hosted runners, also
         # with fallback: skip, and the run gets an error annotation; only "checked, nothing
         # online" uses the fallback. A bad runner / local_label value uses the fallback too.
         run: |
