@@ -97,6 +97,7 @@ export async function runJudge({ env, reader, callModel, log = console.log, now 
   }
   const results = [];
   const { calls, call } = countCalls(callModel);
+  const unusable = [];
   const started = Date.now();
   for (const issue of issues) {
     if (Date.now() - started > TIME_LIMIT) break;
@@ -108,14 +109,19 @@ export async function runJudge({ env, reader, callModel, log = console.log, now 
       const { needsHuman } = await classify({ issue, vocabulary, templates });
       suggestion = needsHuman ? { needsHuman } : { labels: [], unsure: ["type", "prio"] };
     } else {
-      suggestion = await classify({ issue, vocabulary, templates, callModel: call, model: env.MODEL || DEFAULT_MODEL });
+      suggestion = await classify({ issue, vocabulary, templates, callModel: call, model: env.MODEL || DEFAULT_MODEL,
+        onUnusable: (reason) => unusable.push(reason) });
     }
     results.push({ number: issue.number, suggestion });
   }
   log(`已判断 ${results.length} 个`);
   if (calls.failed) log(`::warning::${calls.failed} 个 issue 的模型调用失败，共问了 ${calls.asked} 个（${[...calls.reasons].join("，")}）`);
+  if (unusable.length) log(`::warning::${unusable.length} 个 issue 的模型回答用不了（${[...new Set(unusable)].join("，")}）`);
   return { results, modelDown: calls.asked > 0 && calls.failed === calls.asked };
 }
+
+/** What the job hands over. The workflow compares model_down with the text "true". */
+export const outputLines = ({ results, modelDown }) => `suggestions=${JSON.stringify(results)}\nmodel_down=${modelDown}\n`;
 
 /** A private issue leaves GitHub only when the caller allows it. No key: rules only. */
 export async function modelFor(env, reader, options = {}) {
@@ -128,8 +134,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   try {
     const { env } = process;
     const reader = createReader({ token: env.GH_TOKEN, repo: env.REPO });
-    const { results, modelDown } = await runJudge({ env, reader, callModel: await modelFor(env, reader) });
-    appendFileSync(env.GITHUB_OUTPUT, `suggestions=${JSON.stringify(results)}\nmodel_down=${modelDown}\n`);
+    const outcome = await runJudge({ env, reader, callModel: await modelFor(env, reader) });
+    appendFileSync(env.GITHUB_OUTPUT, outputLines(outcome));
   } catch (error) {
     console.log(`::error::issue-triage: ${error.message}`);
     process.exitCode = 1;

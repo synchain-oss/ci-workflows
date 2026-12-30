@@ -1,13 +1,19 @@
 // Issue triage tests. All issues are made up; no network and no model key are used.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { COMMENTS, planUndo, planWrites, readConfig, reminderText, runApply } from "../triage/apply.mjs";
 import { classify, createCallModel } from "../triage/classify.mjs";
 import { createReader, createWriter } from "../triage/github.mjs";
 import { HIGH_IMPACT, mayBeAutomatic } from "../triage/high-impact.mjs";
-import { SWEEP_LIMIT, modelFor, overDailyLimit, pickForSweep, readTrigger, runJudge } from "../triage/judge.mjs";
+import { SWEEP_LIMIT, modelFor, outputLines, overDailyLimit, pickForSweep, readTrigger, runJudge } from "../triage/judge.mjs";
 import { BODY_LIMIT, buildRequest, guidanceFrom, parseAnswer } from "../triage/prompt.mjs";
 import { decideByRules, isTriaged, parseTemplate, whyNotTriage } from "../triage/rules.mjs";
 
@@ -456,6 +462,7 @@ test("reminders: the fifth of the day is the last", () => {
   assert.equal(reminderText("A", 0), COMMENTS.A);
   assert.equal(reminderText("B", 3), COMMENTS.B);
   assert.equal(reminderText("A", 4), COMMENTS.lastToday);
+  assert.match(COMMENTS.lastToday, /请直接看所有没有类型、没有优先级或还带着 status\/needs-triage 的未关闭 issue。$/);
   assert.equal(reminderText("A", 5), null);
   assert.equal(reminderText("free text", 0), null);
   assert.equal(reminderText(null, 0), null);
@@ -488,6 +495,7 @@ test("sweep: only untriaged issues that are at least an hour old", () => {
   const why = (fields) => whyNotTriage({ issue: issueOf(fields), trigger: "sweep", now });
   assert.equal(why({}), null);
   assert.equal(why({ updatedAt: later(3601) }), null, "a comment does not put it off");
+  assert.equal(why({ createdAt: later(3600) }), null, "exactly one hour is enough");
   assert.equal(why({ createdAt: later(3601) }), "just-opened");
   assert.equal(why({ labels: ["type/bug", "prio/P2"] }), "already-triaged");
   assert.equal(why({ labels: ["type/bug", "prio/P2", "status/needs-triage"] }), null);
@@ -502,7 +510,7 @@ async function judged({ issue, recent = [], open = [], env, now, model = () => r
   const reader = { issue: async () => issue, openIssues: async () => open, vocabulary: async () => vocabulary, templates: async () => templates,
     issuesCreatedSince: async (from) => { since.push(from); return recent; } };
   const callModel = async (request) => { asked.push(JSON.parse(request.messages[0].content).title); return model(asked.length); };
-  const { results, modelDown } = await runJudge({ env: { ISSUE_TRIAGE_ON: "true", ...env }, reader, callModel, now, log: (line) => logs.push(line) });
+  const { results, modelDown } = await runJudge({ env: { ISSUE_TRIAGE_ON: "true", ...env }, reader, callModel: model ? callModel : undefined, now, log: (line) => logs.push(line) });
   return { results, modelDown, asked, since, logs };
 }
 
@@ -539,8 +547,20 @@ test("judge: failed model calls are counted by HTTP status only, and only a run 
   const one = await judged({ open, env, model: (count) => (count === 1 ? refuse() : reply()) });
   assert.equal(one.modelDown, false);
   assert.deepEqual(one.logs, ["已判断 2 个", "::warning::1 个 issue 的模型调用失败，共问了 2 个（没有可用的回应）"]);
-  const unusable = await judged({ open, env, model: () => ({ content: null }) });
-  assert.deepEqual([unusable.modelDown, unusable.logs], [false, ["已判断 2 个"]]);
+});
+
+test("judge: unusable answers are counted with a fixed reason and leave the run green, without a hint at a refusal", async () => {
+  const env = { EVENT_NAME: "schedule", INPUT_SWEEP: "true" };
+  const open = [1, 2, 3].map((number) => issueOf({ number }));
+  const answers = [{ stop_reason: "max_tokens", content: [] }, { stop_reason: "end_turn", content: [{ type: "text", text: "SECRET" }] },
+    { stop_reason: "refusal", content: [] }];
+  const { modelDown, logs } = await judged({ open, env, model: (count) => answers[count - 1] });
+  assert.deepEqual([modelDown, logs], [false, ["已判断 3 个", "::warning::2 个 issue 的模型回答用不了（stopped-early，format）"]]);
+});
+
+test("judge: without a key nothing counts as failed", async () => {
+  const { modelDown, logs } = await judged({ open: [issueOf()], env: { EVENT_NAME: "schedule", INPUT_SWEEP: "true" }, model: null });
+  assert.deepEqual([modelDown, logs], [false, ["已判断 1 个"]]);
 });
 
 test("judge: stops asking after ten minutes and hands over what it has", async (t) => {
@@ -665,6 +685,19 @@ test("apply: a high-impact hint posts one fixed comment, up to the daily limit",
   assert.deepEqual((await applyOnce({ comments: Array(5).fill(old) }, suggestions, { MODE: "suggest" })).writes, []);
 });
 
+test("apply: one author gets two of the day's reminders, so somebody else's report still gets one", async () => {
+  const state = { comments: [] };
+  const author = (number) => (number <= 5 ? outsider : { ...outsider, login: "somebody-else" });
+  const reader = { vocabulary: async () => vocabulary, templates: async () => [], timeline: async () => [], labelExists: async () => true,
+    issue: async (number) => issueOf({ number, author: author(number) }), commentsSince: async () => state.comments };
+  const writer = { comment: async (number, body) => state.comments.push({ number, body, user: { login: BOT }, created_at: later(7200),
+    issue_url: `https://api.github.com/repos/o/r/issues/${number}` }) };
+  const suggestions = [1, 2, 3, 4, 5, 6].map((number) => ({ number, suggestion: { needsHuman: true } }));
+  const env = { ...ON, MODE: "suggest", EVENT_NAME: "schedule", INPUT_SWEEP: "true", SUGGESTIONS: JSON.stringify(suggestions) };
+  assert.equal(await runApply({ env, reader, writer, log: () => {}, now: Date.parse(later(7200)) }), true);
+  assert.deepEqual(state.comments.map(({ number }) => number), [1, 2, 6]);
+});
+
 test("apply: a person's label arriving during the write wins", async () => {
   const onAdd = (state) => { state.labels.push("type/feature"); state.timeline.push(event("type/feature", "maintainer")); };
   const { state } = await applyOnce({ onAdd }, [{ number: 7, suggestion: { labels: ["type/bug"], unsure: ["prio"] } }]);
@@ -741,6 +774,21 @@ test("judge: real request against a fake model server, then only names are hande
   });
 });
 
+test("judge: the exact lines handed to the workflow", async () => {
+  assert.equal(outputLines({ results: [], modelDown: true }), "suggestions=[]\nmodel_down=true\n");
+  // The script itself, without a key: rules only.
+  const directory = mkdtempSync(join(tmpdir(), "issue-triage-"));
+  try {
+    await withServer(fakeGitHub().handler, async (baseUrl) => {
+      const GITHUB_OUTPUT = join(directory, "output");
+      await promisify(execFile)(process.execPath, [fileURLToPath(new URL("../triage/judge.mjs", import.meta.url))],
+        { env: { ...ON, GH_TOKEN: "t", REPO: "o/r", GITHUB_API_URL: baseUrl, GITHUB_OUTPUT } });
+      assert.equal(readFileSync(GITHUB_OUTPUT, "utf8"),
+        'suggestions=[{"number":7,"suggestion":{"labels":["source/external"],"unsure":["type","prio"]}}]\nmodel_down=false\n');
+    });
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
 test("judge: a private repository's text is sent only when allowed", async () => {
   const env = { ISSUE_TRIAGE_ON: "true", ANTHROPIC_API_KEY: "test-key" };
   const reader = { isPrivate: async () => true };
@@ -777,6 +825,9 @@ test("workflow: skipped edits stay out of the queue, and a dead model turns the 
     "&& contains(github.event.issue.labels.*.name, 'status/needs-triage')";
   assert.ok(text.includes(`github.event.action == 'edited' && !(${eligible}) && format('-skipped-{0}', github.run_id)`));
   assert.ok(text.includes(`github.event.action != 'edited' || (${eligible})`));
+  assert.match(text, /cancel-in-progress: false/);
+  assert.doesNotMatch(text, /continue-on-error/);
+  assert.match(text, /outputs: suggestions: \$\{\{ steps\.judge\.outputs\.suggestions \}\} /);
   assert.match(text, /model_down: \$\{\{ steps\.judge\.outputs\.model_down \}\}/);
   assert.match(text, /run: node labels\/triage\/apply\.mjs .*if: \$\{\{ !cancelled\(\) && needs\.judge\.outputs\.model_down == 'true' \}\} run: \| .*exit 1/);
 });

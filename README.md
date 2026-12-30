@@ -253,17 +253,17 @@ jobs:
   in `auto_labels`, one at a time as each proves accurate enough.
 - **Never set automatically**, even when listed in `auto_labels`: `prio/P0`, `prio/P1`, `type/security`,
   every `flag/*` label, `good first issue`, `help wanted`, and every `status/*` label except
-  `status/needs-triage`. At most the log suggests them.
+  `status/needs-triage`. At most the log suggests them; for the three in the next point it says only that a person should look.
 - **A person is asked**: for `prio/P0`, `flag/release-blocker` and `type/security`. When one is
   suggested (or the model refuses), the log says only that a person should look, and one fixed
-  comment asks the maintainer to do so, in both modes: once per issue, at most five a day (a few more when
-  many issues arrive at the same moment). From then on that issue is left to people. These three are looked
-  for even when `labels.json` does not list them.
+  comment asks the maintainer to do so, in both modes: once per issue, at most five a day and two
+  of them on issues of the same author (a few more when many issues arrive at the same moment). From then on that
+  issue is left to people. These three are looked for even when `labels.json` does not list them.
 - **No usable answer**: when the model fails, times out or is cut off, `status/needs-triage` stays or is
   added, and an outsider's title or template does not set a type. Only type and priority decide whether an
   issue counts as triaged; doubt about an area, platform or format does not. Failed calls are logged as a
-  warning with their HTTP status. When every call of a run failed, the run ends red, after the result of
-  the fixed rules has been applied.
+  warning with their HTTP status, if any, and unusable answers with a fixed reason. When every call
+  of a run failed, the run ends red, after the result of the fixed rules has been applied.
 - **Daily limits**: the model judges at most 3 new issues per outside author and 20 from all outsiders within
   24 hours. Past that only the title rules run: `security: ...` still asks for a person, everything else waits
   for the sweep or a manual run. The log says so.
@@ -271,7 +271,8 @@ jobs:
   type, priority or status group alone once a person has changed it. The only label it takes away
   is `status/needs-triage`, or its own when it collided with someone else's.
 - **Outsiders once**: after an automatic label on an outsider's issue, no later run adds a type, priority or
-  other label from the model, not even a manual one. Add what is missing by hand.
+  other label, not even a manual one, except `source/external` and `status/needs-triage`.
+  Add what is missing by hand.
 - Issue titles and bodies are sent to the model as data, comments are not. The model has no tools,
   the job that calls it has a read-only token, and the job that writes has no model key.
 - **Measuring**: [`evaluate.mjs`](labels/triage/evaluate.mjs) compares suggestions with known labels offline

@@ -13,12 +13,13 @@ const TEMPLATE_WINDOW = 10_000;
 const PER_GROUP = 2;
 const PER_ISSUE = 6;
 const REMINDERS_PER_DAY = 5;
+const REMINDERS_PER_AUTHOR = 2; // one account must not use up the day's reminders
 
 // The only texts the tool can post. A: private vulnerability reporting is on. B: it is off.
 export const COMMENTS = Object.freeze({
   A: `${MARKER}\n@DLsnows 这个 issue 需要维护者看一下。如果内容涉及安全，请不要在这里补充细节，改用仓库 Security 页面私下报告。`,
   B: `${MARKER}\n@DLsnows 这个 issue 需要维护者看一下。如果内容涉及安全，请先不要在这里补充细节，等维护者联系你。`,
-  lastToday: `${MARKER}\n@DLsnows 今天不再单独提醒，请直接看所有还没有类型或优先级的未关闭 issue。`,
+  lastToday: `${MARKER}\n@DLsnows 今天不再单独提醒，请直接看所有没有类型、没有优先级或还带着 status/needs-triage 的未关闭 issue。`,
 });
 const isReminder = ({ user, body }) => user?.login === BOT && typeof body === "string" && body.startsWith(MARKER);
 
@@ -167,9 +168,9 @@ export function planUndo({ added, labelsAfter, timelineAfter }) {
     timelineAfter.findLast((entry) => entry?.event === "labeled" && sameLabel(entry.label?.name ?? "", name))?.actor?.login === BOT);
 }
 
-/** Which reminder text to post, given today's reminders in this repository. null = none. */
-export function reminderText(kind, postedToday) {
-  if (!Object.hasOwn(COMMENTS, kind ?? "") || postedToday >= REMINDERS_PER_DAY) return null;
+/** Which reminder text to post, given today's reminders in this repository and those on issues of the same author. null = none. */
+export function reminderText(kind, postedToday, sameAuthor = 0) {
+  if (!Object.hasOwn(COMMENTS, kind ?? "") || postedToday >= REMINDERS_PER_DAY || sameAuthor >= REMINDERS_PER_AUTHOR) return null;
   return postedToday === REMINDERS_PER_DAY - 1 ? COMMENTS.lastToday : COMMENTS[kind];
 }
 
@@ -191,7 +192,7 @@ async function planFresh({ reader, number, trigger, now, log, ...rest }) {
     if (reason) { log(`#${number} 跳过：${reason}`); return null; }
     const timeline = await reader.timeline(number);
     const plan = planWrites({ issueNow: issue, timeline, ...rest });
-    if (sameSet(issue.labels, (await reader.issue(number)).labels)) return plan;
+    if (sameSet(issue.labels, (await reader.issue(number)).labels)) return { ...plan, author: issue.author.login };
   }
   log(`#${number} 跳过：busy`);
   return null;
@@ -232,7 +233,14 @@ export async function runApply({ env, reader, writer, log = console.log, now = D
       if (plan.comment) {
         const since = now - 24 * 60 * 60 * 1000;
         const today = (await reader.commentsSince(since)).filter((row) => isReminder(row) && Date.parse(row.created_at) >= since);
-        const text = reminderText(plan.comment, today.length);
+        let sameAuthor = 0;
+        if (today.length < REMINDERS_PER_DAY) {
+          for (const { issue_url: url } of today) {
+            const other = Number(/\/issues\/(\d+)$/.exec(url)?.[1]);
+            if (other && sameLabel((await reader.issue(other)).author.login, plan.author)) sameAuthor += 1;
+          }
+        }
+        const text = reminderText(plan.comment, today.length, sameAuthor);
         if (text) await writer.comment(number, text);
       }
     } catch (error) {

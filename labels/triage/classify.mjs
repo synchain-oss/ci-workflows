@@ -4,9 +4,10 @@ import { isHighImpact } from "./high-impact.mjs";
 import { DEFAULT_MODEL, buildRequest, guidanceFrom, parseAnswer } from "./prompt.mjs";
 import { EXCLUSIVE, EXTERNAL, GROUPS, NEEDS_TRIAGE, decideByRules, groupOf, isInsider, vocabularyNames } from "./rules.mjs";
 
-/** Without `callModel` only the rules decide. `callModel(request)` resolves to the API response. `thinking`: see buildRequest. */
+/** Without `callModel` only the rules decide. `callModel(request)` resolves to the API response. `thinking`: see buildRequest.
+ * `onUnusable(reason)`: an answer came back but could not be used; the reason is one of parseAnswer's fixed words. */
 export async function classify({ issue, vocabulary, templates = [], callModel, guidance, model = DEFAULT_MODEL,
-  thinking }) {
+  thinking, onUnusable }) {
   const rules = decideByRules({ issue, vocabulary, templates });
   const byRule = rules.labels.map(({ name }) => name).filter((name) => name !== NEEDS_TRIAGE); // step two decides that one
   if (byRule.some(isHighImpact)) return { needsHuman: true };
@@ -17,6 +18,8 @@ export async function classify({ issue, vocabulary, templates = [], callModel, g
       guidance: guidance ?? guidanceFrom(readFileSync(new URL("../README.md", import.meta.url), "utf8")) });
     try {
       answer = parseAnswer(await callModel(request), vocabulary);
+      // Not when a person will be asked: the log must not say more about such an issue.
+      if (answer.error && !answer.high) onUnusable?.(answer.error);
     } catch {
       answer.error = "call-failed"; // the reason may quote the issue, so it is not passed on
     }
