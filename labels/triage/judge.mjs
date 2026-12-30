@@ -82,7 +82,7 @@ export async function runJudge({ env, reader, callModel, log = console.log, now 
   const { trigger, number } = request;
   let issues = trigger === "sweep" ? await reader.openIssues() : [await reader.issue(number)];
   issues = issues.filter((issue) => {
-    const reason = whyNotTriage({ issue, trigger, now });
+    const reason = whyNotTriage({ issue, trigger, now, keepNeedsTriage: env.KEEP_NEEDS_TRIAGE === "true" });
     if (reason && trigger !== "sweep") log(`#${issue.number} 跳过：${reason}`);
     return !reason;
   });

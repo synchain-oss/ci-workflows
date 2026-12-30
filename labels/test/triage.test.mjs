@@ -429,6 +429,70 @@ test("limits: earlier additions count per group, and needs-triage is outside the
   assert.deepEqual(plan({ suggestion: { labels: [...six, "format/aax"], unsure: ["prio"] } }).add.sort(), [...six, "status/needs-triage"].sort());
 });
 
+// ---- keep_needs_triage: a person checks everything the tool sets ----
+const KEEP = { ...EVERYTHING, autoLabels: names.filter((name) => /^(type|prio|area)\//.test(name)), keepNeedsTriage: true };
+const SORTED = { labels: ["type/bug", "prio/P2"], unsure: [] };
+
+test("keep: needs-triage is added next to a type or priority, without being listed", () => {
+  const add = (fields) => plan({ issueNow: issueOf({ author: insider }), suggestion: SORTED, config: KEEP, ...fields }).add;
+  assert.deepEqual(add(), ["type/bug", "prio/P2", "status/needs-triage"]);
+  assert.deepEqual(add({ config: { ...KEEP, keepNeedsTriage: false } }), ["type/bug", "prio/P2"]);
+  assert.deepEqual(add({ suggestion: { labels: ["type/question"], unsure: ["prio"] } }), ["type/question", "status/needs-triage"]);
+  assert.deepEqual(add({ issueNow: issueOf({ labels: ["type/bug"] }) }), ["prio/P2", "status/needs-triage"]);
+  assert.deepEqual(add({ suggestion: { labels: [], unsure: ["type", "prio"] } }), ["status/needs-triage"], "still unsorted");
+  assert.deepEqual(add({ suggestion: { needsHuman: true } }), ["status/needs-triage"]);
+  assert.deepEqual(add({ config: { ...KEEP, mode: "suggest" } }), [], "suggest writes nothing");
+});
+
+test("keep: needs-triage is not added over a status, after a person removed it, or to an issue people sorted", () => {
+  const add = (issue, timeline = []) =>
+    plan({ issueNow: issueOf({ author: insider, ...issue }), timeline, suggestion: { ...SORTED, labels: [...SORTED.labels, "area/ui"] }, config: KEEP }).add;
+  assert.deepEqual(add({ labels: ["status/needs-info"] }), ["type/bug", "prio/P2", "area/ui"]);
+  const removed = [event("status/needs-triage", BOT), event("status/needs-triage", "maintainer", { removed: true })];
+  assert.deepEqual(add({}, removed), ["type/bug", "prio/P2", "area/ui"]);
+  const byPerson = [event("type/ux", "maintainer"), event("prio/P1", "maintainer")];
+  assert.deepEqual(add({ labels: ["type/ux", "prio/P1"] }, byPerson), ["area/ui"]);
+});
+
+test("keep: needs-triage is never removed", () => {
+  const fields = { issueNow: issueOf({ labels: ["status/needs-triage"] }), timeline: [event("status/needs-triage", BOT)], suggestion: SORTED };
+  assert.deepEqual(plan({ ...fields, config: { ...EVERYTHING, keepNeedsTriage: true } }).remove, []);
+  assert.deepEqual(plan(fields).remove, ["status/needs-triage"]);
+});
+
+test("keep: the sweep does not ask the model about sorted issues, or change ones the tool has labelled", async () => {
+  const env = { EVENT_NAME: "schedule", INPUT_SWEEP: "true" };
+  const sorted = issueOf({ number: 1, labels: ["type/bug", "prio/P2", "status/needs-triage"] });
+  const open = [sorted, issueOf({ number: 2, title: "Unsorted" })];
+  assert.deepEqual((await judged({ open, env: { ...env, KEEP_NEEDS_TRIAGE: "true" } })).asked, ["Unsorted"]);
+  assert.equal((await judged({ open, env })).asked.length, 2);
+  assert.equal(whyNotTriage({ issue: { ...sorted, author: insider }, trigger: "edited", keepNeedsTriage: true }), null);
+
+  const AUTO_LABELS = KEEP.autoLabels.join(",");
+  const sweep = { ...env, KEEP_NEEDS_TRIAGE: "true", AUTO_LABELS };
+  const more = [{ number: 7, suggestion: { labels: ["type/bug", "prio/P2", "area/ui"], unsure: [] } }];
+  // Sorted by hand between the two steps.
+  assert.deepEqual((await applyOnce({ author: insider, labels: sorted.labels }, more, sweep)).logs, ["#7 跳过：already-triaged"]);
+  // The tool found only a type before.
+  const half = { author: insider, labels: ["type/bug", "status/needs-triage"], timeline: [event("type/bug", BOT), event("status/needs-triage", BOT)] };
+  const again = await applyOnce(half, more, sweep);
+  assert.deepEqual([again.writes, again.logs], [[], ["#7 跳过：waits-for-person（waits-for-person）"]]);
+  assert.deepEqual((await applyOnce(half, more, { KEEP_NEEDS_TRIAGE: "true", AUTO_LABELS })).state.labels, [...half.labels, "prio/P2", "area/ui"], "an edit still counts");
+  // It never had its turn, for example because of the daily limit.
+  const fresh = { labels: ["status/needs-triage"], timeline: [event("status/needs-triage", BOT)] };
+  assert.deepEqual((await applyOnce(fresh, more, sweep)).state.labels, ["status/needs-triage", "type/bug", "prio/P2", "area/ui"]);
+});
+
+test("keep: the sweep posts a first reminder, never a second one", async () => {
+  const sweep = { EVENT_NAME: "schedule", INPUT_SWEEP: "true", KEEP_NEEDS_TRIAGE: "true", AUTO_LABELS: "type/bug" };
+  const suggestions = [{ number: 7, suggestion: { needsHuman: true } }];
+  const labels = ["type/bug", "status/needs-triage"];
+  const timeline = [event("type/bug", BOT), event("status/needs-triage", BOT)];
+  assert.deepEqual((await applyOnce({ labels, timeline }, suggestions, sweep)).writes.map(({ body }) => body), [{ body: COMMENTS.B }]);
+  const reminder = { event: "commented", user: { login: BOT }, body: COMMENTS.B, created_at: later(60) };
+  assert.deepEqual((await applyOnce({ labels, timeline: [...timeline, reminder] }, suggestions, sweep)).writes, []);
+});
+
 test("a high-impact hint never takes needs-triage away", () => {
   const issueNow = issueOf({ labels: ["type/bug", "prio/P2", "status/needs-triage"] });
   assert.deepEqual(plan({ issueNow, timeline: [event("status/needs-triage", BOT)], suggestion: { needsHuman: true } }).remove, []);
@@ -832,6 +896,7 @@ test("workflow: skipped edits stay out of the queue, and a dead model turns the 
     "&& contains(github.event.issue.labels.*.name, 'status/needs-triage')";
   assert.ok(text.includes(`github.event.action == 'edited' && !(${eligible}) && format('-skipped-{0}', github.run_id)`));
   assert.ok(text.includes(`github.event.action != 'edited' || (${eligible})`));
+  assert.equal(text.match(/KEEP_NEEDS_TRIAGE: \$\{\{ inputs\.keep_needs_triage \}\}/g).length, 2, "both jobs need it");
   assert.match(text, /cancel-in-progress: false/);
   assert.doesNotMatch(text, /continue-on-error/);
   assert.match(text, /outputs: suggestions: \$\{\{ steps\.judge\.outputs\.suggestions \}\} /);

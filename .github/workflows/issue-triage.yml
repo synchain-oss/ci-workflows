@@ -33,6 +33,12 @@ on:
         description: Labels that may be set in auto mode, separated by commas or new lines. High-impact ones are ignored.
         type: string
         default: ""
+      keep_needs_triage:
+        description: >-
+          true = a person checks everything the tool sets: status/needs-triage is never removed, and in auto mode it
+          is added next to a type or priority, also when auto_labels does not list it.
+        type: boolean
+        default: false
       private_reporting:
         description: true when the repository has private vulnerability reporting on; picks the reminder's wording.
         type: boolean
@@ -101,6 +107,7 @@ jobs:
           REPO: ${{ github.repository }}
           PRIVATE_CONTENT_TO_MODEL: ${{ inputs.private_content_to_model }}
           MODEL: ${{ inputs.model }}
+          KEEP_NEEDS_TRIAGE: ${{ inputs.keep_needs_triage }}
           INPUT_NUMBER: ${{ inputs.issue_number }}
           INPUT_SWEEP: ${{ inputs.sweep }}
           EVENT_NAME: ${{ github.event_name }}
@@ -134,6 +141,7 @@ jobs:
           AUTO_LABELS: ${{ inputs.auto_labels }}
           PRIVATE_REPORTING: ${{ inputs.private_reporting }}
           MIGRATED_AT: ${{ inputs.migrated_at }}
+          KEEP_NEEDS_TRIAGE: ${{ inputs.keep_needs_triage }}
           INPUT_NUMBER: ${{ inputs.issue_number }}
           INPUT_SWEEP: ${{ inputs.sweep }}
           EVENT_NAME: ${{ github.event_name }}

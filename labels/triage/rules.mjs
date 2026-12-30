@@ -39,15 +39,18 @@ export function isTriaged(labels) {
     ["type/question", "status/needs-info", "status/needs-decision"].some((name) => hasLabel(labels, name)));
 }
 
-/** null = go on, otherwise the reason to stop. Both steps ask this about a freshly read issue. */
-export function whyNotTriage({ issue, trigger, now = Date.now() }) {
+/**
+ * null = go on, otherwise the reason to stop. Both steps ask this about a freshly read issue.
+ * `keepNeedsTriage`: needs-triage also stays on sorted issues, so there it does not make the sweep judge them again.
+ */
+export function whyNotTriage({ issue, trigger, now = Date.now(), keepNeedsTriage = false }) {
   if (!["opened", "edited", "sweep", "manual"].includes(trigger)) return "unknown-trigger";
   if (issue.isPullRequest) return "pull-request";
   if (issue.state === "closed") return "closed";
   if (trigger === "manual") return null;
   const waiting = hasLabel(issue.labels, NEEDS_TRIAGE);
   if (trigger === "edited" && !(isInsider(issue.author) && waiting)) return "edit-not-eligible";
-  if (isTriaged(issue.labels) && !waiting) return "already-triaged";
+  if (isTriaged(issue.labels) && (!waiting || (keepNeedsTriage && trigger === "sweep"))) return "already-triaged";
   // In the first hour its own run may still be going, or a person may be sorting it right now.
   // Not updatedAt: any comment would then put the issue off by a month.
   if (trigger === "sweep" && !(now - Date.parse(issue.createdAt) >= 60 * 60 * 1000)) return "just-opened";

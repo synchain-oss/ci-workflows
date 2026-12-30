@@ -241,6 +241,7 @@ jobs:
     with:
       issue_number: ${{ inputs.issue_number }}
       sweep: ${{ github.event_name == 'schedule' }}
+      # keep_needs_triage: true          # a person checks what the tool sets
       # private_reporting: true          # private vulnerability reporting is on
       # private_content_to_model: true   # private repositories: otherwise rules only
     secrets:
@@ -251,6 +252,10 @@ jobs:
   the fixed rules run.
 - **Modes**: `mode: suggest` (default) writes no label. `mode: auto` writes only the labels listed
   in `auto_labels`, one at a time as each proves accurate enough.
+- **Checked by a person**: with `keep_needs_triage: true` the tool never removes `status/needs-triage`. In auto
+  mode it also adds it, listed in `auto_labels` or not, when it sets a type or priority or the issue is still
+  unsorted; not when the issue has a status or a person changed one before. The sweep then leaves issues alone
+  that have a type and priority or that the tool has labelled, apart from a first reminder.
 - **Never set automatically**, even when listed in `auto_labels`: `prio/P0`, `prio/P1`, `type/security`,
   every `flag/*` label, `good first issue`, `help wanted`, and every `status/*` label except
   `status/needs-triage`. At most the log suggests them; for the three in the next point it says only that a person should look.

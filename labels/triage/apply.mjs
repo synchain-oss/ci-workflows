@@ -76,10 +76,12 @@ function readSuggestion(suggestion, names) {
 }
 
 /**
- * Pure. `config`: { mode: "suggest"|"auto", autoLabels: [names], privateReporting: bool, migratedAt?: ISO date }.
+ * Pure. `config`: { mode: "suggest"|"auto", autoLabels: [names], privateReporting: bool, migratedAt?: ISO date,
+ * keepNeedsTriage?: bool }. With keepNeedsTriage a person checks everything the tool sets: needs-triage is never
+ * removed, and in "auto" it is added next to a type or priority, whether or not `autoLabels` lists it.
  * Anything but mode "auto" only suggests; in "auto" only names in `autoLabels` are ever written.
  */
-export function planWrites({ issueNow, timeline, vocabulary, suggestion, config = {}, templates = [] }) {
+export function planWrites({ issueNow, timeline, vocabulary, suggestion, config = {}, templates = [], trigger }) {
   const issue = issueNow;
   const stop = (reason) => ({ add: [], remove: [], comment: null, logLine: `#${issue.number} 跳过：${reason}`, skipped: [reason] });
   if (issue.isPullRequest) return stop("pull-request");
@@ -96,14 +98,17 @@ export function planWrites({ issueNow, timeline, vocabulary, suggestion, config 
     readSuggestion(reminded ? { needsHuman: true } : suggestion, names);
   const skipped = new Set(dropped);
   const events = labelHistory({ issue, timeline, templates, migratedAt });
-  const automatic = (name) => config.mode === "auto" && Array.isArray(config.autoLabels) &&
-    config.autoLabels.includes(name) && names.includes(name) && mayBeAutomatic(name);
+  const keep = config.keepNeedsTriage === true;
+  const automatic = (name) => config.mode === "auto" && names.includes(name) && mayBeAutomatic(name) &&
+    ((keep && name === NEEDS_TRIAGE) || (Array.isArray(config.autoLabels) && config.autoLabels.includes(name)));
   const locked = (group) => events.some(({ name, by }) => by === "human" && groupOf(name) === group);
   const removedByHuman = (name) => events.some((event) => !event.added && event.by !== "bot" && sameLabel(event.name, name));
   const lastSetBy = (name) => events.findLast((event) => event.added && sameLabel(event.name, name))?.by;
 
   const botAdds = events.filter(({ added, by }) => added && by === "bot").map(({ name }) => name);
   const outsiderDone = isOutsider(issue.author) && botAdds.some((name) => !isRuleOnly(name));
+  // It has had its turn and only waits for a person to check it; a first reminder is still possible.
+  if (keep && trigger === "sweep" && !needsHuman && botAdds.some((name) => !isRuleOnly(name))) return stop("waits-for-person");
   const add = [];
   const after = [...issue.labels];
   const consider = (name) => {
@@ -144,12 +149,12 @@ export function planWrites({ issueNow, timeline, vocabulary, suggestion, config 
   const waiting = !isTriaged(after) || (modelFailed && !isTriaged(issue.labels));
   const remove = [];
   if (hasLabel(after, NEEDS_TRIAGE)) {
-    if (!modelFailed && !typeOpen && !waiting) {
+    if (!keep && !modelFailed && !typeOpen && !waiting) {
       if (!automatic(NEEDS_TRIAGE)) skipped.add("suggest-only");
       else if (locked("status") || !["bot", "template"].includes(lastSetBy(NEEDS_TRIAGE))) skipped.add("locked:status");
       else remove.push(issue.labels.find((name) => sameLabel(name, NEEDS_TRIAGE)));
     }
-  } else if (waiting && !after.some((name) => groupOf(name) === "status")) {
+  } else if ((waiting || (keep && add.some((name) => ["type", "prio"].includes(groupOf(name))))) && !after.some((name) => groupOf(name) === "status")) {
     consider(NEEDS_TRIAGE);
   }
 
@@ -181,6 +186,7 @@ export function readConfig(env) {
   const migratedAt = env.MIGRATED_AT || undefined;
   if (migratedAt && Number.isNaN(Date.parse(migratedAt))) throw new Error("migrated_at must be a date");
   return { mode: env.MODE, migratedAt, privateReporting: env.PRIVATE_REPORTING === "true",
+    keepNeedsTriage: env.KEEP_NEEDS_TRIAGE === "true",
     autoLabels: (env.AUTO_LABELS ?? "").split(/[\n,]/).map((name) => name.trim()).filter(Boolean) };
 }
 
@@ -190,10 +196,10 @@ const sameSet = (a, b) => a.length === b.length && a.every((name) => b.includes(
 async function planFresh({ reader, number, trigger, now, log, ...rest }) {
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const issue = await reader.issue(number);
-    const reason = whyNotTriage({ issue, trigger, now });
+    const reason = whyNotTriage({ issue, trigger, now, keepNeedsTriage: rest.config.keepNeedsTriage });
     if (reason) { log(`#${number} 跳过：${reason}`); return null; }
     const timeline = await reader.timeline(number);
-    const plan = planWrites({ issueNow: issue, timeline, ...rest });
+    const plan = planWrites({ issueNow: issue, timeline, trigger, ...rest });
     if (sameSet(issue.labels, (await reader.issue(number)).labels)) return { ...plan, author: issue.author };
   }
   log(`#${number} 跳过：busy`);
