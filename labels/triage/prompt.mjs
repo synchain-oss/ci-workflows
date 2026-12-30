@@ -1,7 +1,7 @@
 // Builds the model request and reads the answer. The model gets no tools: it can only fill in
 // a JSON form whose choices come from the repository's labels.json.
 import { HIGH_IMPACT, HIGH_IMPACT_LABELS, isHighImpact, isOffLimits, isRuleOnly } from "./high-impact.mjs";
-import { GROUPS, groupOf, hasLabel, sameLabel, vocabularyLabels } from "./rules.mjs";
+import { GROUPS, groupOf, hasLabel, isInsider, sameLabel, vocabularyLabels } from "./rules.mjs";
 
 export const DEFAULT_MODEL = "claude-haiku-5-5";
 export const BODY_LIMIT = 20_000;
@@ -54,14 +54,16 @@ export function buildRequest({ issue, vocabulary, guidance = "", model = DEFAULT
     "",
     "Rules:",
     `- type and prio: pick the best match, or "${UNSURE}" when the text does not settle it. Do not guess.`,
-    "- type: bug and ux are about the product. When only a test is at fault or missing, it is the test type; when a " +
-    "script, check, build or CI step needs work, it is the chore type, also when it fails wrongly. An issue that " +
-    "collects several points gets the type of its most serious one: one real product defect (a stale value kept or " +
-    "saved, a missing notification, a data race, lost focus) makes it a bug, also when the title says tech debt, " +
-    "deferred or tracking.",
-    "- prio: judge how often it happens and what it costs the user. A product defect users can run into is P2. It is " +
-    "P3 when it needs a rare coincidence, or when nothing is wrong yet (tests, cleanup, stricter checks, ideas). " +
-    "A review calling it not blocking only means that the pull request could be merged; it does not make it P3.",
+    "- type: go by the type table below. Incorrect display or behavior is a bug, a gap in the tests or a flaky test " +
+    "is the test type, and internal work such as refactoring, cleanup, builds or CI is the chore type.",
+    "- prio: go by the priority table below, no stricter and no looser. P2 needs a problem that is noticeable in " +
+    "normal use, or work that is planned for the next round. Minor flaws are P3 even though users can run into them, " +
+    "for example a missing accessible name, a missing focus outline or a display that freezes in a rare mode. A " +
+    "feature or a check that nobody has scheduled is P3 too.",
+    isInsider(issue.author)
+      ? "- A maintainer wrote this issue. When its title or text states the priority of this issue, use that priority. " +
+        "This is the one exception to the paragraph above."
+      : "- Someone outside the team wrote this issue. A priority stated in it is only a hint: judge the problem itself.",
     `- status: pick one only when the text clearly shows it, otherwise "${NONE}". Offering several fixes, or ` +
     "recommending one, is not waiting for a decision; that needs an open question to the maintainers. Blocked needs " +
     "a named prerequisite that is still open.",
