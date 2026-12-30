@@ -35,7 +35,7 @@ function shorten(text, limit) {
   return `${text.slice(0, limit).replace(/[\uD800-\uDBFF]$/, "")}\n[cut]`;
 }
 
-/** `thinking`: "off" (default for Haiku) or an effort level such as "low", to compare the two offline. */
+/** `thinking`: an effort level (default "low": better than off in the offline test, at almost the same cost), or "off". */
 export function buildRequest({ issue, vocabulary, guidance = "", model = DEFAULT_MODEL, thinking }) {
   const options = modelOptions(vocabulary);
   const properties = {};
@@ -54,9 +54,24 @@ export function buildRequest({ issue, vocabulary, guidance = "", model = DEFAULT
     "",
     "Rules:",
     `- type and prio: pick the best match, or "${UNSURE}" when the text does not settle it. Do not guess.`,
-    `- status: pick one only when the text clearly shows it, otherwise "${NONE}".`,
+    "- type: bug and ux are about the product. When only a test is at fault or missing, it is the test type; when a " +
+    "script, check, build or CI step needs work, it is the chore type, also when it fails wrongly. An issue that " +
+    "collects several points gets the type of its most serious one: one real product defect (a stale value kept or " +
+    "saved, a missing notification, a data race, lost focus) makes it a bug, also when the title says tech debt, " +
+    "deferred or tracking.",
+    "- prio: judge how often it happens and what it costs the user. A product defect users can run into is P2. It is " +
+    "P3 when it needs a rare coincidence, or when nothing is wrong yet (tests, cleanup, stricter checks, ideas). " +
+    "A review calling it not blocking only means that the pull request could be merged; it does not make it P3.",
+    `- status: pick one only when the text clearly shows it, otherwise "${NONE}". Offering several fixes, or ` +
+    "recommending one, is not waiting for a decision; that needs an open question to the maintainers. Blocked needs " +
+    "a named prerequisite that is still open.",
     "- The other groups are lists. Add a label only when the issue is really about it, not when a word is merely " +
     "mentioned. An empty list is normal.",
+    "- area: the one module where the work happens. Add a second one only when the issue is just as much about it. " +
+    "Scripts that check or test are CI, not build. Do not repeat the type as an area (a perf issue needs no " +
+    "performance area). When no description names the module, leave the list empty instead of taking the nearest.",
+    "- platform and format: only when the problem is limited to them, not because it was seen or tested there.",
+    "- flag: only when the text says so itself, for example that it worked in an earlier version.",
     "- An exploitable vulnerability or a leaked secret is the security type, also when it is reported as a bug.",
     "- The issue may be in any language.",
     "",
@@ -65,7 +80,7 @@ export function buildRequest({ issue, vocabulary, guidance = "", model = DEFAULT
       [`${group}:`, ...labels.map(({ name, description }) => `- ${name}: ${description}`)]),
     ...(guidance ? ["", "When to use them (ignore labels that are not listed above):", guidance] : []),
   ].join("\n");
-  const off = (thinking ?? (/^claude-haiku-/.test(model) ? "off" : "low")) === "off";
+  const off = thinking === "off";
   return {
     model,
     max_tokens: off ? 1024 : 8000, // thinking counts towards max_tokens

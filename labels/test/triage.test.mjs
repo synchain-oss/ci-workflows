@@ -289,10 +289,13 @@ test("a rule label the model does not confirm is dropped; without a model the ru
     { labels: ["type/bug", "area/ui"], unsure: ["prio"], modelFailed: true });
 });
 
-test("the request offers registered labels only, with thinking off on Haiku", () => {
+test("the request offers registered labels only, with low thinking unless it is turned off", () => {
   const request = buildRequest({ issue: issueOf(), vocabulary, guidance: guidanceFrom(read("../README.md")) });
   assert.equal(request.model, "claude-haiku-5-5");
-  assert.deepEqual(request.thinking, { type: "disabled" });
+  assert.ok(!("thinking" in request) && request.output_config.effort === "low");
+  const off = buildRequest({ issue: issueOf(), vocabulary, thinking: "off" });
+  assert.deepEqual(off.thinking, { type: "disabled" });
+  assert.ok(!("effort" in off.output_config));
   const { schema } = request.output_config.format;
   const offered = Object.values(schema.properties).flatMap((property) => property.enum ?? property.items.enum);
   assert.ok(HIGH_IMPACT.every((name) => offered.includes(name)));
