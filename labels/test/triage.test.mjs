@@ -685,17 +685,24 @@ test("apply: a high-impact hint posts one fixed comment, up to the daily limit",
   assert.deepEqual((await applyOnce({ comments: Array(5).fill(old) }, suggestions, { MODE: "suggest" })).writes, []);
 });
 
-test("apply: one author gets two of the day's reminders, so somebody else's report still gets one", async () => {
-  const state = { comments: [] };
-  const author = (number) => (number <= 5 ? outsider : { ...outsider, login: "somebody-else" });
-  const reader = { vocabulary: async () => vocabulary, templates: async () => [], timeline: async () => [], labelExists: async () => true,
-    issue: async (number) => issueOf({ number, author: author(number) }), commentsSince: async () => state.comments };
-  const writer = { comment: async (number, body) => state.comments.push({ number, body, user: { login: BOT }, created_at: later(7200),
-    issue_url: `https://api.github.com/repos/o/r/issues/${number}` }) };
-  const suggestions = [1, 2, 3, 4, 5, 6].map((number) => ({ number, suggestion: { needsHuman: true } }));
-  const env = { ...ON, MODE: "suggest", EVENT_NAME: "schedule", INPUT_SWEEP: "true", SUGGESTIONS: JSON.stringify(suggestions) };
-  assert.equal(await runApply({ env, reader, writer, log: () => {}, now: Date.parse(later(7200)) }), true);
-  assert.deepEqual(state.comments.map(({ number }) => number), [1, 2, 6]);
+test("apply: outsiders get two reminders a day each and four together; maintainers only have the limit of five", async () => {
+  /** Issues 1, 2, ... by these authors, all high-impact; returns the ones that got a reminder. */
+  const reminded = async (...authors) => {
+    const comments = [];
+    const reader = { vocabulary: async () => vocabulary, templates: async () => [], timeline: async () => [], labelExists: async () => true,
+      issue: async (number) => issueOf({ number, author: authors[number - 1] }), commentsSince: async () => comments };
+    const writer = { comment: async (number, body) => comments.push({ number, body, user: { login: BOT }, created_at: later(7200),
+      issue_url: `https://api.github.com/repos/o/r/issues/${number}` }) };
+    const SUGGESTIONS = JSON.stringify(authors.map((_, index) => ({ number: index + 1, suggestion: { needsHuman: true } })));
+    const env = { ...ON, MODE: "suggest", EVENT_NAME: "schedule", INPUT_SWEEP: "true", SUGGESTIONS };
+    assert.equal(await runApply({ env, reader, writer, log: () => {}, now: Date.parse(later(7200)) }), true);
+    return comments.map(({ number }) => number);
+  };
+  const visitor = (login) => ({ ...outsider, login });
+  assert.deepEqual(await reminded(...Array(6).fill(insider)), [1, 2, 3, 4, 5]);
+  assert.deepEqual(await reminded(...Array(5).fill(outsider), visitor("other")), [1, 2, 6]);
+  assert.deepEqual(await reminded(...["a", "b", "c", "d", "e"].map(visitor), insider), [1, 2, 3, 4, 6]);
+  assert.deepEqual(await reminded(insider, insider, insider, outsider, outsider), [1, 2, 3, 4, 5], "maintainers' reminders do not count as outsiders'");
 });
 
 test("apply: a person's label arriving during the write wins", async () => {

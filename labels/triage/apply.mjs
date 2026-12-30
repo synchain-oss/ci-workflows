@@ -13,7 +13,9 @@ const TEMPLATE_WINDOW = 10_000;
 const PER_GROUP = 2;
 const PER_ISSUE = 6;
 const REMINDERS_PER_DAY = 5;
-const REMINDERS_PER_AUTHOR = 2; // one account must not use up the day's reminders
+// Outsiders' issues must not use up the day's reminders: two per author, and one of the five is never theirs.
+const REMINDERS_PER_OUTSIDER = 2;
+const REMINDERS_FOR_OUTSIDERS = REMINDERS_PER_DAY - 1;
 
 // The only texts the tool can post. A: private vulnerability reporting is on. B: it is off.
 export const COMMENTS = Object.freeze({
@@ -168,9 +170,9 @@ export function planUndo({ added, labelsAfter, timelineAfter }) {
     timelineAfter.findLast((entry) => entry?.event === "labeled" && sameLabel(entry.label?.name ?? "", name))?.actor?.login === BOT);
 }
 
-/** Which reminder text to post, given today's reminders in this repository and those on issues of the same author. null = none. */
-export function reminderText(kind, postedToday, sameAuthor = 0) {
-  if (!Object.hasOwn(COMMENTS, kind ?? "") || postedToday >= REMINDERS_PER_DAY || sameAuthor >= REMINDERS_PER_AUTHOR) return null;
+/** Which reminder text to post, given the number of today's reminders in this repository. null = none. */
+export function reminderText(kind, postedToday) {
+  if (!Object.hasOwn(COMMENTS, kind ?? "") || postedToday >= REMINDERS_PER_DAY) return null;
   return postedToday === REMINDERS_PER_DAY - 1 ? COMMENTS.lastToday : COMMENTS[kind];
 }
 
@@ -192,10 +194,22 @@ async function planFresh({ reader, number, trigger, now, log, ...rest }) {
     if (reason) { log(`#${number} 跳过：${reason}`); return null; }
     const timeline = await reader.timeline(number);
     const plan = planWrites({ issueNow: issue, timeline, ...rest });
-    if (sameSet(issue.labels, (await reader.issue(number)).labels)) return { ...plan, author: issue.author.login };
+    if (sameSet(issue.labels, (await reader.issue(number)).labels)) return { ...plan, author: issue.author };
   }
   log(`#${number} 跳过：busy`);
   return null;
+}
+
+/** Whether today's reminders leave none for another issue of this outside author. */
+async function outsidersUsedUp(reader, today, author) {
+  const authors = [];
+  for (const { issue_url: url } of today) {
+    const number = Number(/\/issues\/(\d+)$/.exec(url)?.[1]);
+    if (number) authors.push((await reader.issue(number)).author);
+  }
+  const outside = authors.filter(isOutsider);
+  return outside.length >= REMINDERS_FOR_OUTSIDERS ||
+    outside.filter(({ login }) => sameLabel(login, author.login)).length >= REMINDERS_PER_OUTSIDER;
 }
 
 export async function runApply({ env, reader, writer, log = console.log, now = Date.now() }) {
@@ -233,15 +247,8 @@ export async function runApply({ env, reader, writer, log = console.log, now = D
       if (plan.comment) {
         const since = now - 24 * 60 * 60 * 1000;
         const today = (await reader.commentsSince(since)).filter((row) => isReminder(row) && Date.parse(row.created_at) >= since);
-        let sameAuthor = 0;
-        if (today.length < REMINDERS_PER_DAY) {
-          for (const { issue_url: url } of today) {
-            const other = Number(/\/issues\/(\d+)$/.exec(url)?.[1]);
-            if (other && sameLabel((await reader.issue(other)).author.login, plan.author)) sameAuthor += 1;
-          }
-        }
-        const text = reminderText(plan.comment, today.length, sameAuthor);
-        if (text) await writer.comment(number, text);
+        const text = reminderText(plan.comment, today.length);
+        if (text && !(isOutsider(plan.author) && await outsidersUsedUp(reader, today, plan.author))) await writer.comment(number, text);
       }
     } catch (error) {
       ok = false;
