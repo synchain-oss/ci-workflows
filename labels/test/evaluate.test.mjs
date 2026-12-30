@@ -111,7 +111,7 @@ test("the cost cap holds with parallel requests, counts retries, and stops for g
   const worst = worstCost(JSON.stringify(body));
   let sent = 0;
   const reply = async () => { sent += 1; await new Promise((resolve) => setImmediate(resolve)); return Response.json(message({}, { input_tokens: 2000, output_tokens: 1000, output_tokens_details: { thinking_tokens: 40 } })); };
-  const meter = createMeter({ capUsd: worst * 3.5, fetchImpl: reply });
+  const meter = createMeter({ model: MODEL, capUsd: worst * 3.5, fetchImpl: reply });
   const callModel = createCallModel({ apiKey: "test", fetchImpl: meter.fetch, retryDelayMs: 0 });
   const results = await Promise.allSettled(Array.from({ length: 10 }, () => callModel(body)));
   assert.equal(sent, 3);
@@ -121,13 +121,20 @@ test("the cost cap holds with parallel requests, counts retries, and stops for g
   assert.equal(meter.total.thinkingTokens, 120);
   await assert.rejects(callModel(body));
   assert.equal(sent, 3, "nothing is sent after the stop");
-  for (const capUsd of [0, -1, Number.NaN, undefined]) assert.throws(() => createMeter({ capUsd }), /positive/);
+  for (const capUsd of [0, -1, Number.NaN, undefined]) assert.throws(() => createMeter({ model: MODEL, capUsd }), /positive/);
 
-  const lost = createMeter({ capUsd: 1, fetchImpl: async () => { throw new Error("timeout"); } });
+  assert.throws(() => createMeter({ model: "unknown", capUsd: 1 }), /No price known/);
+
+  // What was set aside is freed again: one at a time, far more requests fit than their worst cases add up to.
+  const inTurn = createMeter({ model: MODEL, capUsd: worst * 1.5, fetchImpl: async () => Response.json(message({}, { input_tokens: 1, output_tokens: 1 })) });
+  for (let count = 0; count < 5; count += 1) await createCallModel({ apiKey: "test", fetchImpl: inTurn.fetch, retryDelayMs: 0 })(body);
+  assert.deepEqual([inTurn.total.answered, inTurn.stopped], [5, false]);
+
+  const lost = createMeter({ model: MODEL, capUsd: 1, fetchImpl: async () => { throw new Error("timeout"); } });
   await assert.rejects(createCallModel({ apiKey: "test", fetchImpl: lost.fetch, retryDelayMs: 0 })(body));
   assert.equal(lost.total.requests, 2);
   assert.ok(Math.abs(lost.total.unknownUsd - 2 * worst) < 1e-12);
-  const denied = createMeter({ capUsd: 1, fetchImpl: async () => new Response("", { status: 401 }) });
+  const denied = createMeter({ model: MODEL, capUsd: 1, fetchImpl: async () => new Response("", { status: 401 }) });
   await assert.rejects(createCallModel({ apiKey: "test", fetchImpl: denied.fetch, retryDelayMs: 0 })(body));
   assert.equal(denied.total.unknownUsd, 0);
 });

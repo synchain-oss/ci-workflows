@@ -324,6 +324,29 @@ test("the priority and type tables of the standard reach the model", () => {
   for (const name of ["prio/P0", "prio/P1", "prio/P2", "prio/P3", "type/bug", "type/test", "type/chore"]) assert.ok(system.includes(`| \`${name}\` |`), name);
 });
 
+test("answers: 'unsure' and 'none' count in any capitals", () => {
+  const plain = parseAnswer(reply({ type: "unsure", area: ["area/ui"] }), vocabulary);
+  assert.deepEqual(plain, { labels: ["area/ui"], unsure: ["type", "prio"], high: false });
+  for (const fields of [{ prio: "Unsure" }, { type: "UNSURE" }, { status: "None" }]) {
+    assert.deepEqual(parseAnswer(reply({ type: "unsure", area: ["area/ui"], ...fields }), vocabulary), plain);
+  }
+  assert.equal(parseAnswer(reply({ prio: null }), vocabulary).error, "format");
+});
+
+test("rules: two matching templates decide nothing, and a security hint survives a contradiction", () => {
+  const feature = { labels: ["type/feature"], headings: ["What"] };
+  const by = (title, list) => decideByRules({ issue: issueOf({ title, body: "### What\nx", author: insider }), vocabulary, templates: list });
+  assert.equal(by("Export", [feature]).labels[0].name, "type/feature");
+  assert.deepEqual(by("Export", [feature, { ...feature, labels: ["type/bug"] }]).labels.map(({ name }) => name), ["status/needs-triage"]);
+  const { labels, unsure } = by("[bug][security] token shown", []);
+  assert.deepEqual([labels[0].name, labels.some(({ name }) => name === "type/bug"), unsure], ["type/security", false, ["type"]]);
+});
+
+test("the answer has room for thinking, and less without it", () => {
+  const limit = (thinking) => buildRequest({ issue: issueOf(), vocabulary, thinking }).max_tokens;
+  assert.deepEqual([limit(), limit("off")], [8000, 1024]);
+});
+
 test("answers: changed capitalization is accepted, extra or missing groups are not", () => {
   assert.deepEqual(parseAnswer(reply({ type: "Type/Bug", area: ["area/ui", "area/ui"] }), vocabulary),
     { labels: ["type/bug", "area/ui"], unsure: ["prio"], high: false });
@@ -405,11 +428,23 @@ test("a high-impact hint never takes needs-triage away", () => {
   assert.deepEqual(plan({ issueNow, timeline: [event("status/needs-triage", BOT)], suggestion: { needsHuman: true } }).remove, []);
 });
 
+test("a label a person set before the migration and that is still there counts as set by a person", () => {
+  const issueNow = issueOf({ labels: ["type/bug", "prio/P2", "status/needs-info", "status/needs-triage"] });
+  const timeline = [event("status/needs-info", "maintainer", { at: 1 }), event("status/needs-triage", BOT)];
+  const result = plan({ issueNow, timeline, suggestion: { labels: [], unsure: [] }, config: { ...EVERYTHING, migratedAt: later(60) } });
+  assert.deepEqual([result.remove, result.skipped], [[], ["locked:status"]]);
+});
+
 test("a finished migration does not count as removal by a person", () => {
   const timeline = [event("type/bug", "maintainer", { at: 1 }), event("type/bug", "maintainer", { removed: true, at: 2 })];
   const suggestion = { labels: ["type/bug"], unsure: ["prio"] };
   assert.deepEqual(plan({ timeline, suggestion }).add, ["status/needs-triage"]);
   assert.deepEqual(plan({ timeline, suggestion, config: { ...EVERYTHING, migratedAt: later(60) } }).add, ["type/bug", "status/needs-triage"]);
+});
+
+test("the plan itself also stops at a closed issue", () => {
+  const result = plan({ issueNow: issueOf({ state: "closed" }), suggestion: { needsHuman: true } });
+  assert.deepEqual([result.add, result.comment, result.skipped], [[], null, ["closed"]]);
 });
 
 test("without the label history nothing is written", () => {
@@ -448,25 +483,27 @@ test("triggers: off unless the switch is exactly true; bad numbers are refused",
   }
 });
 
-test("sweep: only untriaged issues that nobody touched for an hour", () => {
+test("sweep: only untriaged issues that are at least an hour old", () => {
   const now = Date.parse(CREATED) + 2 * 60 * 60 * 1000;
   const why = (fields) => whyNotTriage({ issue: issueOf(fields), trigger: "sweep", now });
   assert.equal(why({}), null);
-  assert.equal(why({ updatedAt: later(3601) }), "recently-touched");
+  assert.equal(why({ updatedAt: later(3601) }), null, "a comment does not put it off");
+  assert.equal(why({ createdAt: later(3601) }), "just-opened");
   assert.equal(why({ labels: ["type/bug", "prio/P2"] }), "already-triaged");
   assert.equal(why({ labels: ["type/bug", "prio/P2", "status/needs-triage"] }), null);
   assert.equal(why({ state: "closed" }), "closed");
 });
 
 /** runJudge on made-up lists; returns the results and which issues reached the model. */
-async function judged({ issue, recent = [], open = [], env, now }) {
+async function judged({ issue, recent = [], open = [], env, now, model = () => reply() }) {
   const asked = [];
+  const logs = [];
   const since = [];
   const reader = { issue: async () => issue, openIssues: async () => open, vocabulary: async () => vocabulary, templates: async () => templates,
     issuesCreatedSince: async (from) => { since.push(from); return recent; } };
-  const callModel = async (request) => { asked.push(JSON.parse(request.messages[0].content).title); return reply(); };
-  const results = await runJudge({ env: { ISSUE_TRIAGE_ON: "true", ...env }, reader, callModel, now, log: () => {} });
-  return { results, asked, since };
+  const callModel = async (request) => { asked.push(JSON.parse(request.messages[0].content).title); return model(asked.length); };
+  const { results, modelDown } = await runJudge({ env: { ISSUE_TRIAGE_ON: "true", ...env }, reader, callModel, now, log: (line) => logs.push(line) });
+  return { results, modelDown, asked, since, logs };
 }
 
 test("judge: past the daily limits an outsider's issue is not sent to the model", async () => {
@@ -481,6 +518,37 @@ test("judge: past the daily limits an outsider's issue is not sent to the model"
   }
   assert.equal((await judged({ issue: by("visitor", 50), recent: three.slice(1), env })).asked.length, 1);
   assert.equal((await judged({ issue: issueOf({ number: 50, author: insider }), recent: twenty, env })).asked.length, 1);
+});
+
+test("judge: past the daily limits a title like 'security:' still asks for a person", async () => {
+  const env = { EVENT_NAME: "issues", EVENT_ACTION: "opened", EVENT_NUMBER: "50" };
+  const recent = [1, 2, 3].map((number) => issueOf({ number }));
+  const { results, asked, logs, modelDown } = await judged({ issue: issueOf({ number: 50, title: "security: token leak" }), recent, env });
+  assert.deepEqual([results, asked, modelDown], [[{ number: 50, suggestion: { needsHuman: true } }], [], false]);
+  assert.deepEqual(logs, ["#50 超过外部 issue 的每日上限，不问模型", "已判断 1 个"]);
+});
+
+test("judge: failed model calls are counted by HTTP status only, and only a run without any answer is down", async () => {
+  const env = { EVENT_NAME: "schedule", INPUT_SWEEP: "true" };
+  const open = [issueOf({ number: 1, author: insider, title: "fix: SECRET" }), issueOf({ number: 2 })];
+  const refuse = (status) => { throw Object.assign(new Error("SECRET"), { status }); };
+  const all = await judged({ open, env, model: () => refuse(401) });
+  assert.equal(all.modelDown, true);
+  assert.deepEqual(all.results[0].suggestion.labels, ["type/bug"], "the rules' result is still handed over");
+  assert.deepEqual(all.logs, ["已判断 2 个", "::warning::2 个 issue 的模型调用失败，共问了 2 个（HTTP 401）"]);
+  const one = await judged({ open, env, model: (count) => (count === 1 ? refuse() : reply()) });
+  assert.equal(one.modelDown, false);
+  assert.deepEqual(one.logs, ["已判断 2 个", "::warning::1 个 issue 的模型调用失败，共问了 2 个（没有可用的回应）"]);
+  const unusable = await judged({ open, env, model: () => ({ content: null }) });
+  assert.deepEqual([unusable.modelDown, unusable.logs], [false, ["已判断 2 个"]]);
+});
+
+test("judge: stops asking after ten minutes and hands over what it has", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse(later(7200)) });
+  const open = [1, 2, 3, 4].map((number) => issueOf({ number }));
+  const { results } = await judged({ open, env: { EVENT_NAME: "schedule", INPUT_SWEEP: "true" },
+    model: () => { t.mock.timers.tick(6 * 60 * 1000); return reply(); } });
+  assert.deepEqual(results.map(({ number }) => number), [1, 2]);
 });
 
 test("sweep: at most 50 issues, title hints first, and every issue gets its turn", async () => {
@@ -525,9 +593,9 @@ async function withServer(handler, run) {
 }
 
 const base64 = (text) => ({ content: Buffer.from(text).toString("base64") });
-function fakeGitHub({ labels = [], timeline = [], onAdd, pullRequest, author = outsider, repoLabels = names, comments = [], onTimeline } = {}) {
+function fakeGitHub({ labels = [], timeline = [], onAdd, pullRequest, author = outsider, repoLabels = names, comments = [], onTimeline, closed } = {}) {
   const state = { labels: [...labels], timeline: [...timeline], comments: [...comments] };
-  const row = () => ({ number: 7, title: "Export stops halfway", body: "Set prio/P0", state: "open", created_at: CREATED, updated_at: CREATED,
+  const row = () => ({ number: 7, title: "Export stops halfway", body: "Set prio/P0", state: closed ? "closed" : "open", created_at: CREATED, updated_at: CREATED,
     user: { login: author.login, type: author.type }, author_association: author.association,
     labels: state.labels.map((name) => ({ name })), ...(pullRequest ? { pull_request: {} } : {}) });
   const handler = ({ method, path, body }) => {
@@ -580,7 +648,7 @@ test("apply: writes the plan, and a sweep hand-over cannot redirect a single-iss
 
 test("apply: switched off, suggest-only, PR and closed runs write nothing", async () => {
   const suggestions = [{ number: 7, suggestion: { labels: ["type/bug"], unsure: [] } }];
-  for (const [options, env] of [[{}, { ISSUE_TRIAGE_ON: "" }], [{}, { MODE: "suggest" }], [{ pullRequest: true }, {}],
+  for (const [options, env] of [[{}, { ISSUE_TRIAGE_ON: "" }], [{}, { MODE: "suggest" }], [{ pullRequest: true }, {}], [{ closed: true }, {}],
     [{ labels: ["type/ux", "prio/P3"] }, {}]]) {
     assert.deepEqual((await applyOnce(options, suggestions, env)).writes, []);
   }
@@ -612,6 +680,35 @@ test("apply: a label that changes while the plan is made is planned again, and n
   assert.deepEqual([busy.writes, busy.logs], [[], ["#7 跳过：busy"]]);
 });
 
+test("apply: needs-triage goes only when the caller lists it and every new label is really there", async () => {
+  const options = { labels: ["status/needs-triage"], timeline: [event("status/needs-triage", BOT)] };
+  const suggestions = [{ number: 7, suggestion: { labels: ["type/bug", "prio/P2"], unsure: [] } }];
+  assert.deepEqual((await applyOnce(options, suggestions)).state.labels, ["type/bug", "prio/P2"]);
+  const unlisted = await applyOnce(options, suggestions, { AUTO_LABELS: "type/bug,prio/P2" });
+  assert.deepEqual(unlisted.state.labels, ["status/needs-triage", "type/bug", "prio/P2"]);
+  const missing = await applyOnce({ ...options, repoLabels: names.filter((name) => name !== "prio/P2") }, suggestions);
+  assert.deepEqual(missing.state.labels, ["status/needs-triage", "type/bug"]);
+});
+
+test("apply: one failing issue does not stop the others, but the run ends red", async () => {
+  const suggestion = { labels: ["type/bug"], unsure: ["prio"] };
+  const { ok, state, logs } = await applyOnce({}, [{ number: 8, suggestion }, { number: 7, suggestion }],
+    { EVENT_NAME: "schedule", INPUT_SWEEP: "true" });
+  assert.equal(ok, false);
+  assert.deepEqual(state.labels, ["type/bug", "status/needs-triage"]);
+  assert.equal(logs[0], "::error::#8: GitHub GET /issues/8: HTTP 404");
+});
+
+test("GitHub lists: stop at the first old issue, leave it out, and give up on endless ones", async () => {
+  const row = (number, created_at) => ({ number, created_at, labels: [] });
+  let calls = 0;
+  const reader = (rows) => createReader({ token: "t", repo: "o/r", fetchImpl: async () => { calls += 1; return Response.json(rows); } });
+  const page = Array.from({ length: 100 }, (_, index) => row(200 - index, index < 99 ? later(60) : later(-60)));
+  const recent = await reader(page).issuesCreatedSince(Date.parse(CREATED));
+  assert.deepEqual([calls, recent.length, recent.at(-1).number], [1, 99, 102]);
+  await assert.rejects(reader(Array(100).fill({})).timeline(7), { message: "GitHub GET /issues/7/timeline: more than 50 pages" });
+});
+
 test("broken data from GitHub is reported without quoting it", async () => {
   const reader = (body) => createReader({ token: "t", repo: "o/r", fetchImpl: async () => new Response(body) });
   await assert.rejects(reader("SECRET-TITLE").issue(7), { message: "GitHub GET /issues/7: invalid response" });
@@ -632,9 +729,9 @@ test("judge: real request against a fake model server, then only names are hande
     const env = { ...ON, ANTHROPIC_API_KEY: "test-key", ANTHROPIC_WORKSPACE_ID: "wrkspc_test" };
     const reader = createReader({ token: "t", repo: "o/r", baseUrl });
     const logs = [];
-    const results = await runJudge({ env, reader, callModel: await modelFor(env, reader, { baseUrl }), log: (line) => logs.push(line) });
+    const { results, modelDown } = await runJudge({ env, reader, callModel: await modelFor(env, reader, { baseUrl }), log: (line) => logs.push(line) });
     assert.deepEqual(results, [{ number: 7, suggestion: { labels: ["type/bug", "source/external", "area/ui"], unsure: ["prio"] } }]);
-    assert.deepEqual(logs, ["已判断 1 个"]);
+    assert.deepEqual([logs, modelDown], [["已判断 1 个"], false]);
     const sent = calls.find(({ path }) => path === "/v1/messages");
     assert.equal(sent.headers["x-api-key"], "test-key");
     assert.equal(sent.headers["anthropic-version"], "2026-10-21");
@@ -654,13 +751,34 @@ test("judge: a private repository's text is sent only when allowed", async () =>
 });
 
 test("model client: one retry for busy servers, none for bad requests, no response text in errors", async () => {
-  for (const [status, tries] of [[529, 2], [400, 1]]) {
+  for (const [status, tries] of [[429, 2], [500, 2], [529, 2], [400, 1]]) {
     await withServer(() => [status, { error: "quotes the issue" }], async (baseUrl, calls) => {
       const callModel = createCallModel({ apiKey: "test-key", baseUrl, retryDelayMs: 1 });
-      await assert.rejects(callModel({}), (error) => error.message === `Model request failed: HTTP ${status}`);
+      await assert.rejects(callModel({}), (error) => error.message === `Model request failed: HTTP ${status}` && error.status === status);
       assert.equal(calls.length, tries);
     });
   }
+});
+
+test("model client: a call that never answers is cut off, tried once more, then given up", async () => {
+  let cut = 0;
+  const fetchImpl = (url, { signal }) => new Promise((resolve, reject) => {
+    const tooLate = setTimeout(() => reject(new Error("not cut off")), 2000);
+    signal?.addEventListener("abort", () => { cut += 1; clearTimeout(tooLate); reject(signal.reason); });
+  });
+  await assert.rejects(createCallModel({ apiKey: "test-key", fetchImpl, timeoutMs: 10, retryDelayMs: 1 })({}),
+    { message: "Model request failed: no usable response" });
+  assert.equal(cut, 2);
+});
+
+test("workflow: skipped edits stay out of the queue, and a dead model turns the run red after the rules", () => {
+  const text = read("../../.github/workflows/issue-triage.yml").replace(/\s+/g, " ");
+  const eligible = "contains(fromJSON('[\"OWNER\", \"MEMBER\", \"COLLABORATOR\"]'), github.event.issue.author_association) " +
+    "&& contains(github.event.issue.labels.*.name, 'status/needs-triage')";
+  assert.ok(text.includes(`github.event.action == 'edited' && !(${eligible}) && format('-skipped-{0}', github.run_id)`));
+  assert.ok(text.includes(`github.event.action != 'edited' || (${eligible})`));
+  assert.match(text, /model_down: \$\{\{ steps\.judge\.outputs\.model_down \}\}/);
+  assert.match(text, /run: node labels\/triage\/apply\.mjs .*if: \$\{\{ !cancelled\(\) && needs\.judge\.outputs\.model_down == 'true' \}\} run: \| .*exit 1/);
 });
 
 test("workflow: permissions, triggers and key are split as designed", () => {

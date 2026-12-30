@@ -211,11 +211,12 @@ export function worstCost(body) {
 }
 
 /**
- * Wraps `fetch` for createCallModel, so retries are counted too. Before each request its worst case is
+ * Wraps `fetch` for createCallModel, so retries are counted too. `model` must have a known price. Before each request its worst case is
  * set aside; a request that might pass the cap is not sent and `stopped` stays true from then on.
  * Requests without a readable answer (a timeout, for example) may have been billed: they count in full.
  */
-export function createMeter({ capUsd, fetchImpl = fetch }) {
+export function createMeter({ model, capUsd, fetchImpl = fetch }) {
+  costOf(model, {}); // throws now: inside a request it would only look like a failed call
   if (!(Number.isFinite(capUsd) && capUsd > 0)) throw new Error("The cost cap must be a positive number of dollars");
   const total = { requests: 0, answered: 0, inputTokens: 0, outputTokens: 0, thinkingTokens: 0,
     cacheReadTokens: 0, cacheWriteTokens: 0, usd: 0, unknownUsd: 0 };

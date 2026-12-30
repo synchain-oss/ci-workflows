@@ -59,13 +59,13 @@ on:
 
 permissions: {}
 
-# One run at a time per issue, so two runs cannot both add a label of the same group. An outsider's edit is
-# skipped below; it gets a group of its own, or it would push a waiting manual run out of the queue.
+# One run at a time per issue, so two runs cannot both add a label of the same group. Edits that the judge job
+# skips below get a group of their own, or they would push a waiting manual run out of the queue.
 concurrency:
   group: >-
     issue-triage-${{ github.repository }}-${{ inputs.issue_number || (inputs.sweep && 'sweep') || github.event.issue.number
-    }}${{ github.event.action == 'edited' && !contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'),
-    github.event.issue.author_association) && format('-skipped-{0}', github.run_id) || '' }}
+    }}${{ github.event.action == 'edited' && !(contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'),
+    github.event.issue.author_association) && contains(github.event.issue.labels.*.name, 'status/needs-triage')) && format('-skipped-{0}', github.run_id) || '' }}
   cancel-in-progress: false
 
 jobs:
@@ -83,6 +83,7 @@ jobs:
       issues: read
     outputs:
       suggestions: ${{ steps.judge.outputs.suggestions }}
+      model_down: ${{ steps.judge.outputs.model_down }}
     steps:
       # This repository's scripts at the commit of this workflow; nothing from the caller runs.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -139,3 +140,9 @@ jobs:
           EVENT_ACTION: ${{ github.event.action }}
           EVENT_NUMBER: ${{ github.event.issue.number }}
         run: node labels/triage/apply.mjs
+      # Red like a failed review job, but only now: what the title rules found has been applied.
+      - name: Fail when every model call failed
+        if: ${{ !cancelled() && needs.judge.outputs.model_down == 'true' }}
+        run: |
+          echo "::error::Every model call failed; see the warning of the judge job for the HTTP status."
+          exit 1

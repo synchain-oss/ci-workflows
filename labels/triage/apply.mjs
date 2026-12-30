@@ -18,7 +18,7 @@ const REMINDERS_PER_DAY = 5;
 export const COMMENTS = Object.freeze({
   A: `${MARKER}\n@DLsnows 这个 issue 需要维护者看一下。如果内容涉及安全，请不要在这里补充细节，改用仓库 Security 页面私下报告。`,
   B: `${MARKER}\n@DLsnows 这个 issue 需要维护者看一下。如果内容涉及安全，请先不要在这里补充细节，等维护者联系你。`,
-  lastToday: `${MARKER}\n@DLsnows 今天不再单独提醒，请直接看待分类列表。`,
+  lastToday: `${MARKER}\n@DLsnows 今天不再单独提醒，请直接看所有还没有类型或优先级的未关闭 issue。`,
 });
 const isReminder = ({ user, body }) => user?.login === BOT && typeof body === "string" && body.startsWith(MARKER);
 

@@ -44,7 +44,7 @@ export async function classify({ issue, vocabulary, templates = [], callModel, g
 }
 
 /**
- * One plain Messages API request. Errors carry a status only, never the request or the answer.
+ * One plain Messages API request. Errors carry a status only (also as `status`), never the request or the answer.
  * `workspaceId`: a key that is not scoped to a workspace is refused without this header.
  */
 export function createCallModel({ apiKey = process.env.ANTHROPIC_API_KEY, workspaceId, baseUrl = "https://api.anthropic.com",
@@ -61,7 +61,7 @@ export function createCallModel({ apiKey = process.env.ANTHROPIC_API_KEY, worksp
         signal: AbortSignal.timeout(timeoutMs),
       });
       if (response.ok) return { answer: await response.json() };
-      return { error: `HTTP ${response.status}`, retry: response.status === 429 || response.status >= 500 };
+      return { error: `HTTP ${response.status}`, status: response.status, retry: response.status === 429 || response.status >= 500 };
     } catch {
       return { error: "no usable response", retry: true };
     }
@@ -72,7 +72,7 @@ export function createCallModel({ apiKey = process.env.ANTHROPIC_API_KEY, worksp
       await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
       result = await send(body);
     }
-    if (result.error) throw new Error(`Model request failed: ${result.error}`);
+    if (result.error) throw Object.assign(new Error(`Model request failed: ${result.error}`), { status: result.status });
     onUsage?.(result.answer.usage);
     return result.answer;
   };

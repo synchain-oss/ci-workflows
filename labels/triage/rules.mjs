@@ -48,7 +48,8 @@ export function whyNotTriage({ issue, trigger, now = Date.now() }) {
   const waiting = hasLabel(issue.labels, NEEDS_TRIAGE);
   if (trigger === "edited" && !(isInsider(issue.author) && waiting)) return "edit-not-eligible";
   if (isTriaged(issue.labels) && !waiting) return "already-triaged";
-  if (trigger === "sweep" && !(now - Date.parse(issue.updatedAt) >= 60 * 60 * 1000)) return "recently-touched";
+  // Its own run may still be going. Not updatedAt: any comment would then put the issue off by a month.
+  if (trigger === "sweep" && !(now - Date.parse(issue.createdAt) >= 60 * 60 * 1000)) return "just-opened";
   return null;
 }
 

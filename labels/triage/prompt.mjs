@@ -131,7 +131,7 @@ export function parseAnswer(raw, vocabulary) {
     const single = SINGLE.includes(group);
     const value = answer[group];
     if (single ? typeof value !== "string" : !Array.isArray(value)) { malformed = true; continue; }
-    if (single && value === (group === "status" ? NONE : UNSURE)) {
+    if (single && sameLabel(value, group === "status" ? NONE : UNSURE)) {
       if (group !== "status") unsure.push(group);
       continue;
     }

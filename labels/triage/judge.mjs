@@ -61,9 +61,24 @@ export function pickForSweep(issues, { urgent, now }) {
   return [...first, ...turn(others, SWEEP_LIMIT - first.length)];
 }
 
+/** Counts the calls that failed. The reason is reduced to the HTTP status: anything else could quote an issue. */
+function countCalls(callModel) {
+  const calls = { asked: 0, failed: 0, reasons: new Set() };
+  const call = async (request) => {
+    calls.asked += 1;
+    try { return await callModel(request); } catch (error) {
+      calls.failed += 1;
+      calls.reasons.add(Number.isInteger(error?.status) ? `HTTP ${error.status}` : "没有可用的回应");
+      throw error;
+    }
+  };
+  return { calls, call: callModel && call };
+}
+
+/** `modelDown`: the model was asked and every call failed. The run then ends red, after the rules' result is applied. */
 export async function runJudge({ env, reader, callModel, log = console.log, now = Date.now() }) {
   const request = readTrigger(env);
-  if (!request) { log("issue-triage: off"); return []; }
+  if (!request) { log("issue-triage: off"); return { results: [], modelDown: false }; }
   const { trigger, number } = request;
   let issues = trigger === "sweep" ? await reader.openIssues() : [await reader.issue(number)];
   issues = issues.filter((issue) => {
@@ -72,7 +87,7 @@ export async function runJudge({ env, reader, callModel, log = console.log, now 
     return !reason;
   });
   if (issues.length > SWEEP_LIMIT) log(`还有 ${issues.length - SWEEP_LIMIT} 个没扫，每次最多 ${SWEEP_LIMIT} 个`);
-  if (!issues.length) return [];
+  if (!issues.length) return { results: [], modelDown: false };
 
   const [vocabulary, templates] = await Promise.all([reader.vocabulary(), reader.templates()]);
   if (issues.length > SWEEP_LIMIT) {
@@ -81,20 +96,25 @@ export async function runJudge({ env, reader, callModel, log = console.log, now 
     issues = pickForSweep(issues, { urgent: (issue) => urgentOnes.has(issue), now });
   }
   const results = [];
+  const { calls, call } = countCalls(callModel);
   const started = Date.now();
   for (const issue of issues) {
     if (Date.now() - started > TIME_LIMIT) break;
     let suggestion;
     if (trigger === "opened" && isOutsider(issue.author) &&
         overDailyLimit(issue, await reader.issuesCreatedSince(Date.parse(issue.createdAt) - DAY))) {
-      suggestion = { labels: [], unsure: ["type", "prio"] }; // no model, no reminder; it waits for the sweep
+      // The rules are free, so a title like "security: ..." still asks for a person. The rest waits for the sweep.
+      log(`#${issue.number} 超过外部 issue 的每日上限，不问模型`);
+      const { needsHuman } = await classify({ issue, vocabulary, templates });
+      suggestion = needsHuman ? { needsHuman } : { labels: [], unsure: ["type", "prio"] };
     } else {
-      suggestion = await classify({ issue, vocabulary, templates, callModel, model: env.MODEL || DEFAULT_MODEL });
+      suggestion = await classify({ issue, vocabulary, templates, callModel: call, model: env.MODEL || DEFAULT_MODEL });
     }
     results.push({ number: issue.number, suggestion });
   }
   log(`已判断 ${results.length} 个`);
-  return results;
+  if (calls.failed) log(`::warning::${calls.failed} 个 issue 的模型调用失败，共问了 ${calls.asked} 个（${[...calls.reasons].join("，")}）`);
+  return { results, modelDown: calls.asked > 0 && calls.failed === calls.asked };
 }
 
 /** A private issue leaves GitHub only when the caller allows it. No key: rules only. */
@@ -108,8 +128,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   try {
     const { env } = process;
     const reader = createReader({ token: env.GH_TOKEN, repo: env.REPO });
-    const results = await runJudge({ env, reader, callModel: await modelFor(env, reader) });
-    appendFileSync(env.GITHUB_OUTPUT, `suggestions=${JSON.stringify(results)}\n`);
+    const { results, modelDown } = await runJudge({ env, reader, callModel: await modelFor(env, reader) });
+    appendFileSync(env.GITHUB_OUTPUT, `suggestions=${JSON.stringify(results)}\nmodel_down=${modelDown}\n`);
   } catch (error) {
     console.log(`::error::issue-triage: ${error.message}`);
     process.exitCode = 1;
