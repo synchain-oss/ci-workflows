@@ -43,15 +43,19 @@ export async function classify({ issue, vocabulary, templates = [], callModel, g
     unsure: GROUPS.filter((group) => unsure.has(group)), ...(modelFailed ? { modelFailed } : {}) };
 }
 
-/** One plain Messages API request. Errors carry a status only, never the request or the answer. */
-export function createCallModel({ apiKey = process.env.ANTHROPIC_API_KEY, baseUrl = "https://api.anthropic.com",
+/**
+ * One plain Messages API request. Errors carry a status only, never the request or the answer.
+ * `workspaceId`: a key that is not scoped to a workspace is refused without this header.
+ */
+export function createCallModel({ apiKey = process.env.ANTHROPIC_API_KEY, workspaceId, baseUrl = "https://api.anthropic.com",
   fetchImpl = fetch, timeoutMs = 60_000, retryDelayMs = 2000, onUsage } = {}) {
   if (!apiKey) throw new Error("ANTHROPIC_API_KEY is not set");
   const send = async (body) => {
     try {
       const response = await fetchImpl(`${baseUrl}/v1/messages`, {
         method: "POST",
-        headers: { "x-api-key": apiKey, "anthropic-version": "2026-10-21", "content-type": "application/json" },
+        headers: { "x-api-key": apiKey, "anthropic-version": "2026-10-21", "content-type": "application/json",
+          ...(workspaceId ? { "anthropic-workspace-id": workspaceId } : {}) },
         body: JSON.stringify(body),
         redirect: "error",
         signal: AbortSignal.timeout(timeoutMs),

@@ -48,6 +48,10 @@ on:
       model:
         type: string
         default: claude-haiku-5-5
+      anthropic_workspace_id:
+        description: Sent as the anthropic-workspace-id header, which a key without a workspace needs. Not a secret.
+        type: string
+        default: "wrkspc_01ShSk9X4uoSfKxfLPFPoP5H"
     secrets:
       anthropic_api_key:
         description: Without it only the fixed rules run.
@@ -91,6 +95,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           ANTHROPIC_API_KEY: ${{ secrets.anthropic_api_key }}
+          ANTHROPIC_WORKSPACE_ID: ${{ inputs.anthropic_workspace_id }}
           ISSUE_TRIAGE_ON: ${{ vars.ISSUE_TRIAGE_ON }}
           REPO: ${{ github.repository }}
           PRIVATE_CONTENT_TO_MODEL: ${{ inputs.private_content_to_model }}

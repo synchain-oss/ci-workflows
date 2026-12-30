@@ -101,7 +101,7 @@ export async function runJudge({ env, reader, callModel, log = console.log, now 
 export async function modelFor(env, reader, options = {}) {
   if (env.ISSUE_TRIAGE_ON !== "true" || !env.ANTHROPIC_API_KEY) return undefined;
   if (env.PRIVATE_CONTENT_TO_MODEL !== "true" && await reader.isPrivate()) return undefined;
-  return createCallModel({ apiKey: env.ANTHROPIC_API_KEY, ...options });
+  return createCallModel({ apiKey: env.ANTHROPIC_API_KEY, workspaceId: env.ANTHROPIC_WORKSPACE_ID, ...options });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

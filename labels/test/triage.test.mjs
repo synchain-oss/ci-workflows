@@ -610,7 +610,7 @@ test("judge: real request against a fake model server, then only names are hande
   const github = fakeGitHub();
   const model = ({ path }) => (path === "/v1/messages" ? [200, reply({ area: ["area/ui"] })] : undefined);
   await withServer((call) => model(call) ?? github.handler(call), async (baseUrl, calls) => {
-    const env = { ...ON, ANTHROPIC_API_KEY: "test-key" };
+    const env = { ...ON, ANTHROPIC_API_KEY: "test-key", ANTHROPIC_WORKSPACE_ID: "wrkspc_test" };
     const reader = createReader({ token: "t", repo: "o/r", baseUrl });
     const logs = [];
     const results = await runJudge({ env, reader, callModel: await modelFor(env, reader, { baseUrl }), log: (line) => logs.push(line) });
@@ -619,6 +619,7 @@ test("judge: real request against a fake model server, then only names are hande
     const sent = calls.find(({ path }) => path === "/v1/messages");
     assert.equal(sent.headers["x-api-key"], "test-key");
     assert.equal(sent.headers["anthropic-version"], "2026-10-21");
+    assert.equal(sent.headers["anthropic-workspace-id"], "wrkspc_test");
     assert.ok(calls.every(({ method, path }) => method === "GET" || path === "/v1/messages"), "judge writes nothing");
     assert.ok(calls.every(({ path, headers }) => path === "/v1/messages" ? !headers.authorization : !headers["x-api-key"]));
   });
