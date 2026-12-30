@@ -10,6 +10,7 @@ and the review prompt skeleton live here, so a fix lands everywhere at once.
 | `pr-agent.yml` | [pr-agent](https://github.com/The-PR-Agent/pr-agent) describe / review. Provider `opencode-go` (DeepSeek V4.1 Flash via OpenCode Go), `deepseek-api` (DeepSeek's own API) or `anthropic` (Claude Haiku 5.5 on API credit). | `pull_request` |
 | `claude-review.yml` | Claude Code review on the owner's Claude subscription, no shell, inline comments + one tracking comment. | `pull_request` |
 | `deepseek-review.yml` | The same review on a DeepSeek model, without inline comments. On PR events it keeps one comment per PR up to date; started by hand (e.g. when the Claude quota is used up) it posts a new one. | `pull_request` and / or `workflow_dispatch` |
+| `issue-triage.yml` | Suggests labels for new issues with fixed rules plus Claude Haiku 5.5, and can set them once a repository allows it. Off by default; see [Issue triage](#issue-triage). | `issues` / `schedule` / `workflow_dispatch` |
 | `bump-pr-agent.yml` | Weekly: when a new pr-agent image is released and its provenance verifies, opens an issue naming the `pr-agent.yml` line to change (the maintainer opens the PR by hand); opens or updates a `bump-pr-agent failed` issue when a run fails. | this repo only |
 
 ## Policy (defaults)
@@ -213,6 +214,78 @@ jobs:
 This repo runs it on itself through `workflow-lint-self.yml` (every PR and push to `main`,
 plus `node --check` on the skills' scripts); its exceptions are in `.github/zizmor.yml`
 and its runner labels in `.github/actionlint.yaml`.
+
+## Issue triage
+
+`issue-triage.yml` judges one issue (or, with `sweep: true`, up to 50 open ones still waiting for
+triage) and logs suggested labels from the repository's own `.github/labels.json`. The code and
+its safety rules are in [`labels/triage/`](labels/triage/). Pull requests are never touched.
+
+`.github/workflows/issue-triage.yml` (must be on the default branch)
+
+```yaml
+name: Issue triage
+on:
+  issues:
+    types: [opened, edited]
+  schedule:
+    - cron: '17 6 3 * *'
+  workflow_dispatch:
+    inputs:
+      issue_number: { description: Issue number, required: true, type: string }
+permissions: {}
+jobs:
+  issue-triage:
+    permissions: { contents: read, issues: write }
+    uses: synchain-oss/ci-workflows/.github/workflows/issue-triage.yml@<40-hex sha> # vX.Y.Z
+    with:
+      issue_number: ${{ inputs.issue_number }}
+      sweep: ${{ github.event_name == 'schedule' }}
+      # keep_needs_triage: true          # a person checks what the tool sets
+      # private_reporting: true          # private vulnerability reporting is on
+      # private_content_to_model: true   # private repositories: otherwise rules only
+    secrets:
+      anthropic_api_key: ${{ secrets.ISSUE_TRIAGE_ANTHROPIC_API_KEY }}
+```
+
+- **Switch**: nothing runs unless the variable `ISSUE_TRIAGE_ON` is `true`. Without the key only
+  the fixed rules run.
+- **Modes**: `mode: suggest` (default) writes no label. `mode: auto` writes only the labels listed
+  in `auto_labels`, one at a time as each proves accurate enough.
+- **Checked by a person**: with `keep_needs_triage: true` the tool never removes `status/needs-triage`. In auto
+  mode it also adds it, listed in `auto_labels` or not, when it sets a type or priority or the issue is still
+  unsorted; not when the issue has a status or a person changed one before. The sweep then leaves issues alone
+  that have a type and priority or that the tool has labelled, apart from a first reminder.
+- **Never set automatically**, even when listed in `auto_labels`: `prio/P0`, `prio/P1`, `type/security`,
+  every `flag/*` label, `good first issue`, `help wanted`, and every `status/*` label except
+  `status/needs-triage`. At most the log suggests them; for the three in the next point it says only that a person should look.
+- **A person is asked**: for `prio/P0`, `flag/release-blocker` and `type/security`. When one is
+  suggested (or the model refuses), the log says only that a person should look, and one fixed
+  comment asks the maintainer to do so, in both modes: once per issue, at most five a day (a few more
+  when many issues arrive at the same moment). Of these five, outsiders' issues get at most four, and at most
+  two per author. From then on that issue is left to people. These three are looked for even when `labels.json` does not list them.
+- **No usable answer**: when the model fails, times out or is cut off, `status/needs-triage` stays or is
+  added, and an outsider's title or template does not set a type. Only type and priority decide whether an
+  issue counts as triaged; doubt about an area, platform or format does not. Failed calls are logged as a
+  warning with their HTTP status, if any, and unusable answers with a fixed reason. When every call
+  of a run failed, the run ends red, after the result of the fixed rules has been applied.
+- **Daily limits**: the model judges at most 3 new issues per outside author and 20 from all outsiders within
+  24 hours. Past that only the title rules run: `security: ...` still asks for a person, everything else waits
+  for the sweep or a manual run. The log says so.
+- **People win**: it only adds labels, never brings back one that a person removed, and leaves a
+  type, priority or status group alone once a person has changed it. The only label it takes away
+  is `status/needs-triage`, or its own when it collided with someone else's.
+- **Outsiders once**: after an automatic label on an outsider's issue, no later run adds a type, priority or
+  other label, not even a manual one, except `source/external` and `status/needs-triage`.
+  Add what is missing by hand.
+- Issue titles and bodies are sent to the model as data, comments are not. The model has no tools,
+  the job that calls it has a read-only token, and the job that writes has no model key.
+- **Measuring**: [`evaluate.mjs`](labels/triage/evaluate.mjs) compares suggestions with known labels offline
+  (accuracy with its lower 95% bound, missed high-impact labels, token use and cost under a cap). Test
+  issues from private repositories stay out of this repository.
+- **Known limits**, for the next version of the model's instructions: a priority inside text that a maintainer
+  only quotes may count as the maintainer's own, and feature requests get two different rules for
+  `status/needs-decision`. That status is never written, only suggested.
 
 ## Local runner (private repos)
 
