@@ -2,8 +2,8 @@
 # generated one when present).
 self-hosted-runner:
   labels:
-    # Label of the local self-hosted runners (skills/local-runner); pr-agent.yml and
-    # claude-review.yml send jobs to it through `runner: auto | local`.
+    # Label of the local self-hosted runners (skills/local-runner); pr-agent.yml, claude-review.yml
+    # and deepseek-review.yml send jobs to it through `runner: auto | local`.
     - synchain-local
 paths:
   .github/workflows/**/*.{yml,yaml}:

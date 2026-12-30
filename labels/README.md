@@ -26,8 +26,8 @@
   通常沿用关联 issue 的类型和优先级。Dependabot 从配置自动打 `type/deps` 和 `prio/P3`。外部贡献、等维护者决定、CI 开关按实际情况加。触及冻结契约的 PR 必须打 `flag/frozen-contract`，各仓可由 branch gate 检查。  
   Copy the type and priority from the linked issue when applicable. Dependabot gets `type/deps` and `prio/P3` from configuration. Apply external-source, awaiting-decision, and CI labels when relevant. PRs that touch a frozen contract require `flag/frozen-contract`, which repository branch gates can check.
 - **开工及交接 / Starting and handing off work**  
-  加 `status/in-progress` 时留一条评论，说明哪台机器、哪个会话在做。用可共享的机器和会话标识即可。停做时摘掉该标签。  
-  When adding `status/in-progress`, leave a comment with shareable identifiers for the machine and session doing the work. Remove the label if work stops.
+  加 `status/in-progress` 时留一条评论，写明分支或 PR。停做时摘掉该标签。  
+  When adding `status/in-progress`, leave a comment naming the branch or PR. Remove the label if work stops.
 - **发版检查 / Release checks**  
   发版前在目标仓分别搜索 `is:issue is:open label:flag/release-blocker` 和 `is:issue is:open label:prio/P0`。任一搜索有结果就暂停发版。上线前必做项一直拦到关闭。  
   Before releasing, run both searches above in the target repository. Hold the release if either returns results. A release blocker keeps blocking until it is closed.
